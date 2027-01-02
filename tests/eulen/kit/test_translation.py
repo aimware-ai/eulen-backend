@@ -51,8 +51,10 @@ ARABIC: Final = ("الانقسام الخيطي هو ", "انقسام الخلي
 TEXTS: Final = pytest.mark.parametrize("words", [ENGLISH, ARABIC], ids=["en", "ar"])
 
 
-async def _each(events: Sequence[Event]) -> AsyncIterator[Event]:
+async def _each(events: Sequence[Event], meter: Meter) -> AsyncIterator[Event]:
+    """`events` as `runners.Work.each` gives them: each counted as it goes by."""
     for event in events:
+        meter.take(event)
         yield event
 
 
@@ -82,12 +84,13 @@ def _anthropic(stream: Callable[[], AsyncIterator[str]]) -> anthropic.AsyncAnthr
 
 
 def _chat(events: Sequence[Event]) -> Callable[[], AsyncIterator[str]]:
+    meter = Meter(7)
     return lambda: chat_completions.stream(
-        _each(events),
+        _each(events, meter),
         identifier="chatcmpl-1",
         created=1,
         model="eulen",
-        meter=Meter(7),
+        meter=meter,
         include_usage=True,
         reference=REFERENCE,
     )
@@ -95,15 +98,17 @@ def _chat(events: Sequence[Event]) -> Callable[[], AsyncIterator[str]]:
 
 def _responses(events: Sequence[Event]) -> Callable[[], AsyncIterator[str]]:
     header = responses.Header(id=ID, created=1, model="eulen")
-    return lambda: responses.stream(_each(events), header, meter=Meter(7), clock=lambda: 2)
+    meter = Meter(7)
+    return lambda: responses.stream(_each(events, meter), header, meter=meter, clock=lambda: 2)
 
 
 def _messages(events: Sequence[Event], *, show: bool = True) -> Callable[[], AsyncIterator[str]]:
+    meter = Meter(7, thought=show)
     return lambda: messages.stream(
-        _each(events),
+        _each(events, meter),
         identifier="msg_1",
         model="eulen",
-        meter=Meter(7, thought=show),
+        meter=meter,
         show_thought=show,
         documents={1: 0},
         reference=REFERENCE,

@@ -321,7 +321,7 @@ class Drafted:
     reservation_id: uuid.UUID
 
 
-async def compose(
+async def compose[T](
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -334,10 +334,14 @@ async def compose(
     caller_instructions: str | None = None,
     diagram_max_characters: int,
     max_content_bytes: int,
-) -> Drafted:
-    """A document written, or `content` rewritten, from `instruction` and returned rather than
-    stored: what the Eulen Kit gives a program (§16.7), whose documents are its own to keep and no
-    business of the owner's Writer.
+    keep: Callable[[Drafted], Awaitable[T]],
+) -> T:
+    """A document written, or `content` rewritten, from `instruction` and handed to `keep`: what
+    the Eulen Kit gives a program (§16.7), whose documents are its own to keep and no business of
+    the owner's Writer.
+
+    `keep` runs inside the metered action, so a draft its caller could not store is not charged
+    for. What it returns is returned.
 
     The call, the admission and the charge are `draft_document`'s, and so is the gate the answer
     passes. It may cite nothing, because it is offered no source: a citation in the answer is
@@ -367,7 +371,7 @@ async def compose(
 
     async def returned(
         proposed: dict[str, Any], applied: Sequence[Skill], reservation_id: uuid.UUID
-    ) -> Drafted:
+    ) -> T:
         checked = await asyncio.to_thread(
             writer_content.gate,
             EditorKind.DOC,
@@ -377,7 +381,9 @@ async def compose(
         )
         if _cited(checked) - _cited(current):
             raise DraftRefusedError("the draft cites a source it was not given.")
-        return Drafted(writer_content.serialise(checked), tuple(applied), reservation_id)
+        return await keep(
+            Drafted(writer_content.serialise(checked), tuple(applied), reservation_id)
+        )
 
     try:
         return await _written(

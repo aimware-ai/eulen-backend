@@ -28,7 +28,7 @@ from eulen.agent.models import CouncilSession, DeepResearchRun
 from eulen.chat import jobs as chat_jobs
 from eulen.chat import service
 from eulen.chat.attachments import Attachment
-from eulen.chat.models import Generation, Message, MessageRole, Thread, TurnRequest
+from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread, TurnRequest
 from eulen.knowledge.models import CorpusDocument
 from eulen.memory.models import UserMemory
 from eulen.retention import recap, streak
@@ -93,6 +93,9 @@ async def everything(kit: Kit) -> None:
     kit.model.answers.clear()
     script_cards(kit, "flashcards")
     await through_chat(kit, "eulen-flashcards", f"{MARK}: one cell becomes two when it divides.")
+    await kit.openai.files.create(
+        file=(f"{MARK}.txt", f"{MARK} divides.".encode(), "text/plain"), purpose="user_data"
+    )
     await InlineQueue.settle()
 
 
@@ -168,6 +171,8 @@ async def ids_of(kit: Kit) -> dict[str, str]:
             "generation_id": select(Generation.id),
             "run_id": select(DeepResearchRun.id),
             "session_id": select(CouncilSession.id),
+            "attachment_id": select(Attachment.id),
+            "citation_id": select(MessageCitation.id),
         }
         return {name: str(await session.scalar(query.limit(1))) for name, query in made.items()}
 
@@ -192,7 +197,7 @@ async def test_nothing_of_the_kits_work_can_be_opened_by_its_id(
             asked += 1
             if response.status_code != 404 or MARK in response.text:
                 opened.append(f"{method} {route.path}: {response.status_code} {response.text}")
-    assert opened == []
+    assert "\n".join(opened) == ""
     assert asked > 20
 
 
@@ -213,6 +218,10 @@ BODIES: Final[dict[tuple[str, str], dict[str, Any]]] = {
     ("POST", "/v1/threads/{thread_id}/messages"): {"content": "And then?"},
     ("PATCH", "/v1/messages/{message_id}"): {"content": "And then?"},
     ("PUT", "/v1/messages/{message_id}/feedback"): {"rating": "helpful"},
+    ("PUT", "/v1/attachments/{attachment_id}/position"): {
+        "page": 1,
+        "read_at": "2026-12-01T00:00:00Z",
+    },
     ("PATCH", "/v1/turn-requests/{request_id}"): {"content": "And then?"},
     ("POST", "/v1/threads/{thread_id}/deep-research"): {"query": "Cells", "confirmed": True},
     ("POST", "/v1/threads/{thread_id}/council"): {"question": "Cells"},
@@ -223,6 +232,58 @@ BODIES: Final[dict[tuple[str, str], dict[str, Any]]] = {
 }
 """What the routes that read a body need in one. A route added here later answers `422` until it
 is given its own, and the test says so."""
+
+
+def _naming(made: dict[str, str]) -> list[tuple[str, dict[str, Any]]]:
+    """Every request of the app that names a conversation, its work or a file in its body, made to
+    name the Kit's."""
+    file, message, council = made["attachment_id"], made["message_id"], made["session_id"]
+    passage = {"kind": "attachment", "id": file}
+    card = {"kind": "flashcard", "prompt": "What divides?", "answer": "A cell"}
+    words = {"page": 1, "text": f"{MARK} divides."}
+    asked = f"/v1/threads/{made['own_thread']}/messages"
+    return [
+        *(
+            ("/v1/exports", {"subject_kind": kind, "subject_id": named, "format": written})
+            for kind, named, written in (
+                ("council_session", council, "docx"),
+                ("message", message, "docx"),
+                ("document", file, "docx"),
+                ("library_item", file, "bibtex"),
+            )
+        ),
+        (asked, {"content": "Hm?", "attachment_ids": [file]}),
+        (asked, {"content": "Hm?", "scope": {"kind": "attachment", "ids": [file]}}),
+        (asked, {"content": "Hm?", "scope": {"kind": "document", "ids": [file]}}),
+        ("/v1/library/items/bookmark", {"document_id": file}),
+        ("/v1/library/items/passage", {"file": passage, **words}),
+        ("/v1/documents/from-message", {"message_id": message}),
+        *(
+            ("/v1/card-sets/generate", {"source": source, "source_id": named, "kind": "flashcards"})
+            for source, named in (("message", message), ("library_item", file))
+        ),
+        (
+            "/v1/card-sets",
+            {
+                "title": "Cells",
+                "kind": "flashcards",
+                "cards": [card | {"passage": passage | words}],
+            },
+        ),
+    ]
+
+
+async def test_nor_named_in_a_request(kit: Kit, api: httpx2.AsyncClient) -> None:
+    await everything(kit)
+    made = await ids_of(kit)
+    made["own_thread"] = str(await ask_in_the_app(kit, api, "How are you?"))
+    opened = []
+    for path, body in _naming(made):
+        response = await api.post(path, json=body, headers=bearer(TOKEN))
+        code = response.json().get("error", {}).get("code")
+        if code not in ("not_found", "scope_unavailable") or MARK in response.text:
+            opened.append(f"{path} {body}: {response.status_code} {response.text}")
+    assert "\n".join(opened) == ""
 
 
 async def test_a_draft_and_cards_are_handed_over_and_kept_nowhere(kit: Kit) -> None:
@@ -375,7 +436,7 @@ class TestWhatTheAppIsToldLater:
             await session.execute(
                 update(CorpusDocument).values(licence_cleared_at=datetime.now(UTC))
             )
-            assert await session.scalar(select(Attachment.from_kit)) is True
+            assert await session.scalar(select(Attachment.kit_key_id)) == kit.key_id
         assert isinstance(kit.model, Listening)
         kit.model.heard.clear()
         await ask_in_the_app(kit, api, "How does a cell divide?")
@@ -391,6 +452,12 @@ class TestWhatTheAppIsToldLater:
             }
         again = await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
         assert again.status_code < 300, again.text
+        assert again.json()["id"] != str(row.id)
+        await InlineQueue.settle()
+        async with kit.runtime.database.session() as session:
+            await session.execute(
+                update(CorpusDocument).values(licence_cleared_at=datetime.now(UTC))
+            )
         kit.model.heard.clear()
         await ask_in_the_app(kit, api, "How does a cell divide?")
         assert MARK in kit.model.said()

@@ -63,10 +63,10 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Final
+from typing import Any, Final
 
 from botocore.exceptions import BotoCoreError, ClientError
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
@@ -188,15 +188,22 @@ async def attach(
 
 
 async def owned(
-    session: AsyncSession, owner_user_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    attachment_ids: Sequence[uuid.UUID],
+    *,
+    kit_key_id: uuid.UUID | None = None,
 ) -> bool:
-    """Whether every one of these is an attachment this student uploaded."""
+    """Whether every one of these is an attachment this student uploaded in the app, or that the
+    one Eulen Kit key named brought (`Attachment.kit_key_id`)."""
     wanted = set(attachment_ids)
     if not wanted:
         return True
     found = await session.execute(
         select(Attachment.id).where(
-            Attachment.id.in_(wanted), Attachment.owner_user_id == owner_user_id
+            Attachment.id.in_(wanted),
+            Attachment.owner_user_id == owner_user_id,
+            Attachment.kit_key_id.is_not_distinct_from(kit_key_id),
         )
     )
     return set(found.scalars()) == wanted
@@ -268,23 +275,56 @@ async def wire_attachments(
     be read from storage or decoded goes as its text alone, and is logged; one with no text either
     is said to be unreadable. Images are fetched once the transaction has closed, so a slow bucket
     holds up this turn alone."""
-    if not message_ids:
+    return await _carried(
+        database,
+        select(MessageAttachment.message_id, *_READ)
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id.in_(message_ids)),
+        message_ids,
+        byte_budget=byte_budget,
+        storage=storage,
+    )
+
+
+async def wire_files(
+    database: Database, attachment_ids: Sequence[uuid.UUID], *, byte_budget: int
+) -> tuple[WireAttachment, ...]:
+    """These files as text, in the order given, for work that reads them before any message
+    carries them (§16.7)."""
+    found = await _carried(
+        database,
+        select(Attachment.id, *_READ).where(Attachment.id.in_(attachment_ids)),
+        attachment_ids,
+        byte_budget=byte_budget,
+        storage=None,
+    )
+    return tuple(file for identifier in attachment_ids for file in found.get(identifier, ()))
+
+
+_READ: Final = (
+    Attachment.id,
+    Attachment.filename,
+    Attachment.ingest_status,
+    Attachment.mime,
+    Attachment.storage_key,
+    Attachment.sha256,
+)
+"""What `_Row` holds of a file, after what carries it."""
+
+
+async def _carried(
+    database: Database,
+    chosen: Select[Any],
+    carriers: Sequence[uuid.UUID],
+    *,
+    byte_budget: int,
+    storage: ObjectStorage | None,
+) -> dict[uuid.UUID, tuple[WireAttachment, ...]]:
+    """The files `chosen` names, by what carries them (`carriers`, oldest first)."""
+    if not carriers:
         return {}
     async with database.session() as session:
-        found = await session.execute(
-            select(
-                MessageAttachment.message_id,
-                Attachment.id,
-                Attachment.filename,
-                Attachment.ingest_status,
-                Attachment.mime,
-                Attachment.storage_key,
-                Attachment.sha256,
-            )
-            .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
-            .where(MessageAttachment.message_id.in_(message_ids))
-            .order_by(Attachment.created_at, Attachment.id)
-        )
+        found = await session.execute(chosen.order_by(Attachment.created_at, Attachment.id))
         rows = [_Row(*row) for row in found.all()]
         if not rows:
             return {}
@@ -308,7 +348,7 @@ async def wire_attachments(
 
         # Newest first against the budget, the order the wire displaces in. An attachment that
         # appears on several messages (a fork shares its parent's) is read, and charged, once.
-        order = {message_id: index for index, message_id in enumerate(message_ids)}
+        order = {carrier: index for index, carrier in enumerate(carriers)}
         rows.sort(key=lambda row: order[row.message_id])
         included: dict[uuid.UUID, _Row] = {}
         displaced: set[uuid.UUID] = set()
@@ -432,4 +472,5 @@ __all__ = [
     "reassemble",
     "wait_until_read",
     "wire_attachments",
+    "wire_files",
 ]

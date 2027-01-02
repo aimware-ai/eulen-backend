@@ -28,7 +28,7 @@ from eulen.accounts.dependencies import (
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.kit_keys import KitKey, KitKeyStatus
 from eulen.accounts.metering import Pool
-from eulen.kit import usage
+from eulen.kit import files, runners, usage
 from eulen.kit.usage import Tally
 
 
@@ -213,13 +213,16 @@ async def list_keys(request: Request, principal: PrincipalDep) -> list[KeyRespon
 async def update_key(
     request: Request, principal: PrincipalDep, key_id: uuid.UUID, body: KeyPatch
 ) -> KeyResponse:
-    """Its name, its end, and **Knows me**, which applies from the key's next request. A revoked
-    key is `not_found`: there is nothing left to change. Giving an expired key a later end makes it
-    work again, and takes a place as a new one does."""
+    """Its name, its end, and **Knows me**. Turned on, that applies from the key's next request.
+    Turned off, it also closes what the key was answered while it was on: that can no longer be read
+    or continued through the key, and what is still being answered stops. A revoked key is
+    `not_found`: there is nothing left to change. Giving an expired key a later end makes it work
+    again, and takes a place as a new one does."""
     async with runtime_of(request).database.session() as session:
-        key = await kit_keys.owned(session, principal.user_id, key_id)
+        key = await kit_keys.owned(session, principal.user_id, key_id, to_change=True)
         if key.revoked_at is not None:
             raise errors.not_found()
+        forgotten = key.knows_me and body.knows_me is False
         if body.name is not None:
             key.name = body.name
         if body.knows_me is not None:
@@ -227,20 +230,28 @@ async def update_key(
         if "expires_at" in body.model_fields_set:
             await kit_keys.set_end(session, key, body.expires_at, now=datetime.now(UTC))
         await session.flush()
-        return _key(principal, key)
+        answer = _key(principal, key)
+    if forgotten:
+        await runners.stop_all(request, principal, key_id, knowing=True)
+    return answer
 
 
 @router.delete("/keys/{key_id}", summary="Revoke an Eulen Kit key")
 async def revoke_key(
     request: Request, principal: PrincipalBeforeConsentDep, key_id: uuid.UUID
 ) -> KeyResponse:
-    """For good, and at once. Revoking a revoked key changes nothing."""
+    """For good, and at once: what it has running stops, charged for what was done, and the files
+    it brought are deleted. Revoking a revoked key only finishes any of that still left to do."""
     async with runtime_of(request).database.session() as session:
-        key = await kit_keys.owned(session, principal.user_id, key_id)
+        key = await kit_keys.owned(session, principal.user_id, key_id, to_change=True)
         if key.revoked_at is None:
             key.revoked_at = datetime.now(UTC)
             await session.flush()
-        return _key(principal, key)
+        answer = _key(principal, key)
+    # Once it is committed, so nothing can begin or arrive behind this.
+    await runners.stop_all(request, principal, key_id)
+    await files.free(request, key_id)
+    return answer
 
 
 @router.get("/usage", summary="What Eulen Kit keys were used for")

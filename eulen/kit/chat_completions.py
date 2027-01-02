@@ -101,7 +101,7 @@ def _no_calls(place: str) -> None:
 
 
 def _refuse(body: Mapping[str, Any], experience: Experience) -> None:
-    asks.no_tools(body.get("tools"), "tools", searches=("web_search",))
+    asks.no_tools(body, search="web_search")
     asks.refuse_if_set(body, "functions", "Eulen brings its own tools. Leave `functions` out.")
     if body.get("n") not in (None, 1):
         asks.unsupported("n", "Eulen gives one answer to a request. Leave `n` out, or send 1.")
@@ -260,7 +260,6 @@ async def stream(
     yield sse.data(chunk({"role": "assistant", "content": "", "refusal": None}))
     position = 0
     async for event in events:
-        meter.take(event)
         match event:
             case Quiet():
                 yield sse.KEEP_ALIVE

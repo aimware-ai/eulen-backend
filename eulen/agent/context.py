@@ -68,6 +68,7 @@ async def conversation(
     *,
     user: User,
     limit: int,
+    material: str | None = None,
     instructions: str | None = None,
 ) -> tuple[WireMessage, ...]:
     """The thread's most recent `limit` messages as region C, and its work record behind them where
@@ -79,8 +80,9 @@ async def conversation(
     `chat.service.wire_history`, exactly as an ordinary turn's history is. The current request is
     **not** part of this — the caller appends its own question after it.
 
-    `instructions` are those of a program asking through the Eulen Kit (`inference.caller`), last,
-    so they stand beside the question they are about.
+    `material` and `instructions` are those of a program asking through the Eulen Kit: the words of
+    the files it sent, which this conversation holds only by name, then its own instructions
+    (`inference.caller`), last, so they stand beside the question they are about.
     """
     thread = await session.get(Thread, thread_id)
     if thread is None:
@@ -89,20 +91,17 @@ async def conversation(
     window = path[-limit:]
     record = await work.for_agents(session, thread_id, path) if path else None
     trailing: tuple[WireMessage, ...] = (WireMessage.user(record),) if record is not None else ()
-    asked = caller.told(instructions)
+    called = tuple(WireMessage.user(text) for text in (material, caller.told(instructions)) if text)
     if thread.kit_key_id is not None and not thread.draws_on_its_owner:
         # Who the work is for is the owner's to keep (§16.7), and the thread is one program's.
-        called = (WireMessage.user(asked),) if asked is not None else ()
         return (*wire_history(window), *trailing, *called)
     if thread.shared_thread_id is None:
         told = brief(await audience_of(session, user), await _course(session, thread, user))
         if told is not None:
             trailing = (*trailing, WireMessage.user(told))
-        if asked is not None:
-            trailing = (*trailing, WireMessage.user(asked))
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
         # own rule for a thread with one writer).
-        return (*wire_history(window), *trailing)
+        return (*wire_history(window), *trailing, *called)
     names = await _display_names(session, thread, window)
 
     def label(row: Message) -> str:

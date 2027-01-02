@@ -9,8 +9,8 @@ comes, in the words of the protocol it was asked in (`chat_completions`, `respon
 event is known, so a refusal that comes from the work itself still reaches the caller as an HTTP
 error its client understands. After that a failure is an event of the stream.
 
-**A caller who leaves stops their answer**, streamed or not, unless it was asked for in the
-background.
+**A caller who leaves stops their answer**, streamed or not, unless they may come back to it
+(`runners._left`). Their leaving is watched for from the moment the request has been read.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, NoReturn
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -44,7 +44,6 @@ from eulen.kit import (
     runners,
 )
 from eulen.kit.asks import Ask
-from eulen.kit.counting import Meter
 from eulen.kit.envelopes import INTERNAL, Protocol, RefusedError, fault, protocol_of
 from eulen.kit.events import Answer, Event, Failed
 from eulen.kit.models import Experience, KitRequest, KitRequestStatus
@@ -75,18 +74,34 @@ IdempotencyKey = Annotated[str | None, Header(max_length=MAX_IDEMPOTENCY_KEY)]
 # ------------------------------------------------------------------------- answering ---
 
 
+async def _read(request: Request, reader: Callable[[dict[str, Any]], Ask]) -> Ask:
+    try:
+        return reader(await asks.read_json(request))
+    except RecursionError:
+        raise RefusedError("The request body is nested too deeply to be read.") from None
+
+
+async def _begun(
+    request: Request, kit: KitPrincipalDep, ask: Ask, idempotency_key: str | None
+) -> runners.Work:
+    return await _attended(
+        request, runners.begin(request, kit, ask, idempotency_key=idempotency_key)
+    )
+
+
 @router.post("/chat/completions", summary="Ask Eulen (Chat Completions)")
 async def chat_completion(
     request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
 ) -> Any:
-    ask = chat_completions.read(await asks.read_json(request))
-    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
-    meter = Meter(counting.sent(ask.sent))
+    ask = await _read(request, chat_completions.read)
+    work = await _begun(request, kit, ask, idempotency_key)
     identifier, created = f"chatcmpl-{work.row.id.hex}", _created(work.row)
     if not ask.stream:
-        answer = await _whole(request, work, meter)
+        answer = await _whole(request, work)
         return JSONResponse(
-            chat_completions.whole(identifier, created, ask.experience.value, answer, meter.usage)
+            chat_completions.whole(
+                identifier, created, ask.experience.value, answer, work.meter.usage
+            )
         )
     return await _streamed(
         request,
@@ -96,7 +111,7 @@ async def chat_completion(
             identifier=identifier,
             created=created,
             model=ask.experience.value,
-            meter=meter,
+            meter=work.meter,
             include_usage=ask.usage_in_stream,
             reference=current_correlation_id(),
         ),
@@ -107,20 +122,19 @@ async def chat_completion(
 async def message(
     request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
 ) -> Any:
-    ask = messages.read(await asks.read_json(request))
+    ask = await _read(request, messages.read)
     asks.require_followable(ask, remedy="Send `stream: true`.")
-    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
-    meter = Meter(counting.sent(ask.sent), thought=ask.show_thought)
+    work = await _begun(request, kit, ask, idempotency_key)
     identifier = f"msg_{work.row.id.hex}"
     documents = messages.documents_of(ask.all_files)
     if not ask.stream:
-        answer = await _whole(request, work, meter)
+        answer = await _whole(request, work)
         return JSONResponse(
             messages.whole(
                 identifier,
                 ask.experience.value,
                 answer,
-                meter.usage,
+                work.meter.usage,
                 show_thought=ask.show_thought,
                 documents=documents,
             )
@@ -132,7 +146,7 @@ async def message(
             events,
             identifier=identifier,
             model=ask.experience.value,
-            meter=meter,
+            meter=work.meter,
             show_thought=ask.show_thought,
             documents=documents,
             reference=current_correlation_id(),
@@ -143,7 +157,7 @@ async def message(
 @router.post("/messages/count_tokens", summary="Count what a request would send")
 async def count_tokens(request: Request, kit: KitPrincipalDep) -> dict[str, int]:
     """The text of the request, which is what `usage` counts as input. A file is not in it."""
-    ask = messages.read(await asks.read_json(request))
+    ask = await _read(request, messages.read)
     return {"input_tokens": counting.sent(ask.sent)}
 
 
@@ -151,23 +165,22 @@ async def count_tokens(request: Request, kit: KitPrincipalDep) -> dict[str, int]
 async def response(
     request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
 ) -> Any:
-    ask = responses.read(await asks.read_json(request))
-    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
-    meter = Meter(counting.sent(ask.sent))
+    ask = await _read(request, responses.read)
+    work = await _begun(request, kit, ask, idempotency_key)
     header = _header(work.row, ask)
     if ask.stream:
         return await _streamed(
             request,
             work,
-            lambda events: responses.stream(events, header, meter=meter, clock=_now),
+            lambda events: responses.stream(events, header, meter=work.meter, clock=_now),
         )
     if ask.background:
         await work.close()
         if not work.replayed:
             return JSONResponse(responses.response(header, Status.QUEUED))
         return JSONResponse(await _as_it_stands(request, work.row, header))
-    answer = await _whole(request, work, meter)
-    return JSONResponse(responses.whole(header, answer, meter.usage, _now()))
+    answer = await _whole(request, work)
+    return JSONResponse(responses.whole(header, answer, work.meter.usage, _now()))
 
 
 @router.get("/responses/{response_id}", summary="Read a response")
@@ -220,7 +233,7 @@ async def _as_it_stands(
     if row.status == KitRequestStatus.RUNNING:
         return responses.response(header, Status.IN_PROGRESS)
     answer = await runners.read(request, row)
-    meter = Meter(await runners.sent_for(request, row))
+    meter = runners.meter_of(row)
     for passage in answer.passages:
         meter.take(passage)
     completed = int(row.finished_at.timestamp()) if row.finished_at is not None else _now()
@@ -253,14 +266,13 @@ def _now() -> int:
 # ---------------------------------------------------------------------------- sending ---
 
 
-async def _whole(request: Request, work: runners.Work, meter: Meter) -> Answer:
+async def _whole(request: Request, work: runners.Work) -> Answer:
     """The whole answer, or its failure as an HTTP error. A caller who leaves stops it."""
     answer = Answer()
 
     async def gathered() -> None:
         async for event in work.each():
             answer.take(event)
-            meter.take(event)
 
     try:
         await _attended(request, gathered())
@@ -324,7 +336,8 @@ async def _let_go(work: runners.Work) -> None:
 
 
 async def _attended[T](request: Request, waited: Coroutine[Any, Any, T]) -> T:
-    """`waited`, for as long as the caller is there."""
+    """`waited`, for as long as the caller is there. Once they are gone it is cancelled, and given
+    the time it takes to put things in order; what it finished all the same is still returned."""
 
     async def gone() -> None:
         while (await request.receive())["type"] != "http.disconnect":
@@ -334,7 +347,10 @@ async def _attended[T](request: Request, waited: Coroutine[Any, Any, T]) -> T:
     try:
         await asyncio.wait({work, leaving}, return_when=asyncio.FIRST_COMPLETED)
         if not work.done():
-            raise HTTPException(status_code=_LEFT)
+            work.cancel()
+            await asyncio.wait({work})
+            if work.cancelled():
+                raise HTTPException(status_code=_LEFT)
         return work.result()
     finally:
         work.cancel()
@@ -402,10 +418,10 @@ async def list_skills(
 
 @router.post("/files", summary="Upload a file")
 async def upload_file(request: Request, kit: KitPrincipalDep) -> dict[str, Any]:
-    form = await files.read_form(request)
+    form = await files.read_form(request, kit)
     opened = await files.store(
         request,
-        kit.principal,
+        kit,
         filename=form.filename,
         mime=form.mime,
         content=form.content,
@@ -419,17 +435,32 @@ async def read_file(request: Request, kit: KitPrincipalDep, identifier: str) -> 
     return await _file(request, kit, asks.upload(identifier, "file_id").id)
 
 
+@router.delete("/files/{identifier}", summary="Delete an uploaded file")
+async def delete_file(request: Request, kit: KitPrincipalDep, identifier: str) -> dict[str, Any]:
+    """For good. What it was sent with keeps its words, and can no longer be continued with it."""
+    found = asks.upload(identifier, "file_id").id
+    if not await files.remove(request, kit, found):
+        _no_file()
+    if _protocol(request) is Protocol.ANTHROPIC:
+        return {"id": asks.file_id(found), "type": "file_deleted"}
+    return {"id": asks.file_id(found), "object": "file", "deleted": True}
+
+
+def _no_file() -> NoReturn:
+    raise RefusedError(
+        files.NO_FILE,
+        param="file_id",
+        code=errors.ErrorCode.NOT_FOUND.value,
+        status_code=404,
+    )
+
+
 async def _file(
     request: Request, kit: KitPrincipalDep, identifier: uuid.UUID, *, purpose: str | None = None
 ) -> dict[str, Any]:
-    found = await files.read(request, kit.principal, identifier)
+    found = await files.read(request, kit, identifier)
     if found is None:
-        raise RefusedError(
-            "There is no file with this id.",
-            param="file_id",
-            code=errors.ErrorCode.NOT_FOUND.value,
-            status_code=404,
-        )
+        _no_file()
     if _protocol(request) is Protocol.ANTHROPIC:
         return found.anthropic()
     return found.openai() | ({"purpose": purpose} if purpose is not None else {})

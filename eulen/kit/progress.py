@@ -13,6 +13,7 @@ from typing import Any, Final
 
 from eulen.accounts.copy import LocalisedText
 from eulen.accounts.models import Language
+from eulen.kit.sources import titled
 
 _PLAN: Final = LocalisedText(en="Looking into:", ar="البحث في:")
 _SEARCHING: Final = LocalisedText(en="Searching for “{text}”", ar="البحث عن «{text}»")
@@ -58,7 +59,8 @@ class Narrator:
             case "searching":
                 return self._line(self._say(_SEARCHING).replace("{text}", str(step.get("query"))))
             case "source":
-                return self._line(self._say(_READING).replace("{text}", str(step.get("title"))))
+                title = titled(str(step.get("title")), self._language)
+                return self._line(self._say(_READING).replace("{text}", title))
             case "note":
                 said = step.get("text")
                 if not said:

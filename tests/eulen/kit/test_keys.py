@@ -376,6 +376,8 @@ async def test_an_export_holds_the_keys_and_their_use_and_no_secret(kit: Kit) ->
     assert key["secret_hash"] == REDACTED
     [asked] = rows(files["kit_requests.jsonl"])
     assert asked["experience"] == "eulen"
+    assert asked["kit_key_id"] == str(kit.key_id), "which key it was is no secret"
+    assert "request_seal" not in asked
     # What was asked is the person's own, and is in their archive with every other conversation.
     assert QUESTIONS["en"] in files["messages.jsonl"].decode()
     assert kit.secret not in "".join(each.decode("utf-8", "replace") for each in files.values())

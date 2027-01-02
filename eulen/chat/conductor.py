@@ -453,9 +453,6 @@ async def submit(
     attachment_ids: Sequence[uuid.UUID] = (),
     skills: Sequence[Skill] = (),
     through: uuid.UUID | None = None,
-    instructions: str | None = None,
-    level: str | None = None,
-    kit_key_id: uuid.UUID | None = None,
 ) -> Submitted:
     """Record a submission, interrupt the running turn if it steers, and start whatever is
     next (§7.9).
@@ -476,11 +473,6 @@ async def submit(
     continues (§7.3); it is checked here, under the lock, and stored as the request's
     `parent_message_id` — where the branch's tip is is read only when the turn starts. A message
     not in this thread, or hidden, is `not_found`, the answer an absent one gets (§21.2).
-
-    `instructions` and `level` are what a caller of the Eulen Kit asked of this one answer
-    (§16.7): its own instructions, at most `caller.MAX_CHARACTERS`, and a reasoning level in place
-    of the author's own, held to the plan as theirs is. `kit_key_id` is the key it came with, and
-    the thread must be that key's. Without one the thread must be one the app shows.
 
     A retried submission with the same `Idempotency-Key` is the same submission (§26.3), looked
     up under a lock of its own: a key is its author's, and two threads have two locks.
@@ -516,25 +508,12 @@ async def submit(
             if existing is not None:
                 return Submitted(request_id=existing.id, thread_id=existing.thread_id)
 
-        thread = (
-            await service.postable(session, thread_id, user.id, entitled=entitled)
-            if kit_key_id is None
-            else await kit_threads.thread_of(session, thread_id, kit_key_id)
-        )
+        thread = await service.postable(session, thread_id, user.id, entitled=entitled)
         carried = tuple(dict.fromkeys(attachment_ids))
         if carried and not await attachment_context.owned(session, user.id, carried):
             # Another student's file, or none at all: the same answer for both (§21.2).
             raise errors.not_found()
         if through is not None and not _continuable(await session.get(Message, through), thread):
-            raise errors.not_found()
-        if (
-            scope is not None
-            and scope.kind is not ScopeKind.ATTACHMENT
-            and thread.kit_key_id is not None
-            and not thread.draws_on_its_owner
-        ):
-            # A Library item or a course of the owner's is as absent to this caller as another
-            # person's. A file it uploaded itself is its own to name.
             raise errors.not_found()
         if unavailable := await scoping.unavailable_scope_ids(session, scope, user_id=user.id):
             raise errors.scope_unavailable(unavailable)
@@ -543,7 +522,6 @@ async def submit(
             and thread.course_id is None
             and thread.user_id == user.id
             and thread.shared_thread_id is None
-            and thread.kit_key_id is None
         ):
             # The student's own conversation, about the course they picked: it is filed under it,
             # so it is on the course's page and later turns are about it too. One that opens on
@@ -568,18 +546,7 @@ async def submit(
             >= settings.turn_queue_max_pending_per_author
         ):
             raise errors.queue_full()
-        if instructions is not None and len(instructions) > caller.MAX_CHARACTERS:
-            raise errors.context_too_large()
-        try:
-            await runtime.runner.ensure_fits(
-                user,
-                skill_library.fold(
-                    skill_library.worst_case(skills, chat=True),
-                    caller.under(instructions, content),
-                ),
-            )
-        except assembly.ContextTooLargeError as too_large:
-            raise errors.context_too_large() from too_large
+        await require_fit(runtime, user, skills, content)
 
         request = TurnRequest(
             thread_id=thread.id,
@@ -595,8 +562,6 @@ async def submit(
             else None,
             skills=skill_library.identifiers(skills),
             attachment_ids=[str(identifier) for identifier in carried] or None,
-            instructions=instructions,
-            reasoning_level=level,
             idempotency_key=idempotency_key,
         )
         session.add(request)
@@ -616,6 +581,75 @@ async def submit(
             own_refusal = errors.provider_unavailable()
     await publish_turns(runtime.database, runtime.activity, thread_id)
     return Submitted(request_id=request_id, thread_id=thread_id, refused=own_refusal)
+
+
+async def require_fit(
+    runtime: ChatRuntime, user: User, skills: Sequence[Skill], content: str
+) -> None:
+    """Refuse a message too long to ever be answered, with the most skill text it could carry."""
+    try:
+        await runtime.runner.ensure_fits(
+            user, skill_library.fold(skill_library.worst_case(skills, chat=True), content)
+        )
+    except assembly.ContextTooLargeError as too_large:
+        raise errors.context_too_large() from too_large
+
+
+async def submit_from_kit(
+    runtime: ChatRuntime,
+    *,
+    user: User,
+    opening: kit_threads.Opening,
+    linked: kit_threads.Linked,
+    content: str,
+    attachment_ids: Sequence[uuid.UUID] = (),
+    skills: Sequence[Skill] = (),
+    instructions: str | None = None,
+    level: str | None = None,
+) -> uuid.UUID:
+    """Open a thread for one request of the Eulen Kit and start its turn (§16.7). The
+    submission's id.
+
+    **One transaction**: the thread, the turn and what `linked` records are stored together or not
+    at all, so a request refused for any reason leaves nothing, and a turn that runs is always tied
+    to the request it answers. The turn starts at once or is refused: nothing else is in the
+    thread, and a Kit request never waits (`_advance`).
+
+    `instructions` and `level` are what the caller asked of this one answer: its own instructions,
+    at most `caller.MAX_CHARACTERS`, and a reasoning level in place of the owner's, held to the
+    plan as theirs is. `skills` are already checked, and every file must be the key's own.
+    """
+    if instructions is not None and len(instructions) > caller.MAX_CHARACTERS:
+        raise errors.context_too_large()
+    await require_fit(runtime, user, skills, caller.under(instructions, content))
+    carried = tuple(dict.fromkeys(attachment_ids))
+    async with runtime.database.session() as session:
+        thread = await kit_threads.open_kit_thread(session, opening)
+        if not await attachment_context.owned(session, user.id, carried, kit_key_id=opening.key.id):
+            raise errors.not_found()
+        request = TurnRequest(
+            thread_id=thread.id,
+            author_user_id=user.id,
+            kind=TurnRequestKind.SEND,
+            mode=TurnRequestMode.QUEUE,
+            status=TurnRequestStatus.PENDING,
+            content=content,
+            skills=skill_library.identifiers(skills),
+            attachment_ids=[str(identifier) for identifier in carried] or None,
+            instructions=instructions,
+            reasoning_level=level,
+        )
+        session.add(request)
+        await session.flush()
+        started, refusals = await _advance(runtime, session, thread, submitted=request.id)
+        if started is None:
+            raise refusals[request.id]
+        await linked(session, thread.id, request.id)
+    if not await _dispatch(runtime, started):
+        await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+        await conclude(runtime, started.generation_id, advance=False)
+        raise errors.provider_unavailable()
+    return started.request_id
 
 
 async def _unopened(session: AsyncSession, thread_id: uuid.UUID) -> bool:
@@ -1140,7 +1174,16 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
         if claimed.scalars().first() is None:
             return "not_queued"
         loaded = await _load(session, generation_id)
+        refused = await kit_threads.refused(
+            session, loaded.thread, loaded.subscription, started=False
+        )
         session.expunge_all()
+    if refused is not None:
+        # Asked for with a key that has since been ended, ran out or is paused with its plan.
+        await control.forget()
+        await _close_failed(runtime, generation_id, refused)
+        await conclude(runtime, generation_id)
+        return "refused"
 
     reservation = None
     async with runtime.database.session() as session:
@@ -1904,10 +1947,12 @@ __all__ = [
     "position_of",
     "publish_turns",
     "request_stop",
+    "require_fit",
     "resume",
     "stop",
     "submission_events",
     "submit",
+    "submit_from_kit",
     "sweep",
     "sweep_and_reschedule",
     "turns_of",

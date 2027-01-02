@@ -20,12 +20,13 @@ reaches a model or an answer: `stranger` is the account as that work sees it.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
 import secrets
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final
@@ -83,6 +84,14 @@ class KitPrincipal:
 
     key: KitKey
     """Detached: read it, never write through it."""
+
+    secret: str = field(repr=False)
+    """What the caller presented, for `seal` alone."""
+
+    def seal(self, content: bytes) -> bytes:
+        """A fingerprint of `content` that only the key itself can make again. The secret is stored
+        nowhere, so whoever holds the database has nothing to try a guess against."""
+        return hmac.digest(self.secret.encode(), content, "sha256")
 
     @property
     def user(self) -> User:
@@ -201,9 +210,13 @@ async def listed(session: AsyncSession, user_id: uuid.UUID) -> Sequence[KitKey]:
     return found.all()
 
 
-async def owned(session: AsyncSession, user_id: uuid.UUID, key_id: uuid.UUID) -> KitKey:
-    """One of the account's keys, or `not_found` (§21.2)."""
-    key = await session.scalar(select(KitKey).where(KitKey.id == key_id, KitKey.user_id == user_id))
+async def owned(
+    session: AsyncSession, user_id: uuid.UUID, key_id: uuid.UUID, *, to_change: bool = False
+) -> KitKey:
+    """One of the account's keys, or `not_found` (§21.2). `to_change` holds it until the
+    transaction ends, which waits for a request that is being admitted with it."""
+    wanted = select(KitKey).where(KitKey.id == key_id, KitKey.user_id == user_id)
+    key = await session.scalar(wanted.with_for_update(key_share=True) if to_change else wanted)
     if key is None:
         raise errors.not_found()
     return key
@@ -263,7 +276,7 @@ async def require_kit_principal(request: Request) -> KitPrincipal:
     if not includes_kit(principal.entitlements):
         raise errors.kit_key_paused()
     await _used(request, key, now)
-    return KitPrincipal(principal=principal, key=key)
+    return KitPrincipal(principal=principal, key=key, secret=secret)
 
 
 def includes_kit(entitlements: Entitlements) -> bool:

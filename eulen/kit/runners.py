@@ -3,8 +3,8 @@
 ## Model Experience
 
 **Model-visible text:** none in an `eulen` turn, whose files the turn itself carries. A Deep
-Research run, a Council session and a Writer draft read no attachments, so the files sent with a
-request to one are written out as text in front of its question, in the delimiters every attachment
+Research run, a Council session and a Writer draft read no attachments, so the files of the
+conversation are written out as text in front of the question, in the delimiters every attachment
 has (`inference.wire.render_attachments`); a draft also reads the conversation so far, oldest first,
 in the request it is asked with.
 
@@ -12,7 +12,7 @@ in the request it is asked with.
 for a draft at most `drafting.WHOLE_DOCUMENT_CHARACTERS` in all.
 
 **KV cache effect:** none on region A. The files of a run or a session are one message of its
-conversation, the same in every call it makes.
+context, the same in every call it makes.
 
 ---
 
@@ -23,7 +23,7 @@ queue priority and charges are theirs. What is done here is to open the thread t
 the work over, and say what happens to it as `events`.
 
 **Two kinds of work.** A turn, a run and a session belong to a worker: this process only follows
-them, so they survive it, and a background caller reads them back by id. A draft and a card set are
+them, so they survive it, and a caller who can name them reads them back. A draft and a card set are
 written by the request itself and end with it.
 
 **An answer is read from where it is stored, not from what was streamed.** A stream is a courtesy
@@ -31,8 +31,9 @@ written by the request itself and end with it.
 released only once its quotations are verified, so it arrives whole and is sent on in the pieces its
 sources tie to (`sources.passages`).
 
-**Someone who leaves stops their answer** (`Work.close`), unless they asked for it in the
-background. What was written by then is charged, as it is when a student presses Stop.
+**Someone who leaves stops their answer, unless they said they may come back** (`_left`): by asking
+for it in the background, or by an `Idempotency-Key`. Coming back is a resend with the same key. It
+only reads (`Work.replayed`): the request's row and its work are its first caller's.
 """
 
 from __future__ import annotations
@@ -42,25 +43,27 @@ import contextlib
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 from fastapi import Request
-from sqlalchemy import exists, select, true
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import errors
+from eulen.accounts.credits import refusal_error
+from eulen.accounts.dependencies import Principal
 from eulen.accounts.entitlements import permitted_levels
 from eulen.accounts.errors import ApiError, ErrorCode
-from eulen.accounts.kit_keys import KitPrincipal
+from eulen.accounts.kit_keys import KitKey, KitPrincipal
 from eulen.accounts.models import Language
 from eulen.agent import asking
 from eulen.agent import runtime as agent_runtime
-from eulen.agent.models import CouncilSession, DeepResearchRun
 from eulen.chat import attachment_context, conductor, kit_threads, service
 from eulen.chat import runtime as chat_runtime
-from eulen.chat.attachments import MessageAttachment
-from eulen.chat.kit_threads import HistoryMessage
+from eulen.chat.kit_threads import HistoryMessage, Linked, Opening
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -68,13 +71,11 @@ from eulen.chat.models import (
     MessageRole,
     Thread,
     TurnRequest,
-    TurnRequestKind,
-    TurnRequestMode,
-    TurnRequestStatus,
 )
 from eulen.chat.streaming import KEEP_ALIVE_SECONDS, EventKind
 from eulen.chat.streaming import Event as Published
 from eulen.data.engine import Database
+from eulen.inference import caller
 from eulen.inference.audience import audience_of
 from eulen.inference.client import InferenceError, failure_of
 from eulen.inference.tokens import count_text
@@ -82,8 +83,8 @@ from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import AttachmentState, render_attachments
 from eulen.inference.wire import Message as WireMessage
 from eulen.kit import catalogue, files, markdown, requests, sources
-from eulen.kit.asks import Ask
-from eulen.kit.counting import sent, within
+from eulen.kit.asks import Ask, Inline
+from eulen.kit.counting import Meter, Usage, sent, within
 from eulen.kit.envelopes import INTERNAL, Fault, RefusedError, fault
 from eulen.kit.events import (
     Answer,
@@ -120,8 +121,6 @@ _NO_CARDS: Final = (
     "the cards should come from, and try again."
 )
 
-Ender = Callable[[], Awaitable[None]]
-
 
 @dataclass(slots=True)
 class Work:
@@ -130,23 +129,28 @@ class Work:
     row: KitRequest
     """Detached: what it was when the work began."""
 
-    events: AsyncGenerator[Event]
-    stop: Ender
-    """Stops the work itself. Called only for an answer nobody is waiting for any more."""
+    meter: Meter
+    leave: Callable[[], Awaitable[None]]
+    """What its caller's going before the end means for the work itself (`_left`)."""
 
-    database: Database
-    ended: bool = False
     replayed: bool = False
-    """Whether an earlier request with the same `Idempotency-Key` began it."""
+    """Whether an earlier request with the same `Idempotency-Key` began it. That one's row and
+    work are not this caller's to end, so this one only reads."""
 
+    events: AsyncGenerator[Event] = field(init=False)
+    ended: bool = False
     first: list[Event] = field(default_factory=list)
 
     async def each(self) -> AsyncIterator[Event]:
-        """Every event, the one already read (`begun`) included."""
+        """Every event, the one already read (`begun`) included, each counted as it is given."""
         while self.first:
-            yield self.first.pop(0)
+            yield self._counted(self.first.pop(0))
         async for event in self.events:
-            yield event
+            yield self._counted(event)
+
+    def _counted(self, event: Event) -> Event:
+        self.meter.take(event)
+        return event
 
     async def begun(self) -> Event:
         """The first thing that happens, which decides whether there is an answer to stream.
@@ -159,17 +163,15 @@ class Work:
         return found
 
     async def close(self) -> None:
-        """Let go of the answer, and stop it where it has not ended and nobody will read it."""
-        with contextlib.suppress(Exception):
+        """Let go of the answer, and of its work where it has not ended."""
+        try:
             await self.events.aclose()
-        if self.ended or self.row.background:
+        except Exception:
+            logger.exception("A Kit answer could not be let go of cleanly")
+        if self.ended or self.replayed:
             return
         self.ended = True
-        try:
-            await self.stop()
-        except ApiError:
-            logger.info("An abandoned answer had nothing left to stop")
-        await _finish(self.database, self.row.id, KitRequestStatus.CANCELLED)
+        await self.leave()
 
 
 # ------------------------------------------------------------------------- beginning ---
@@ -181,10 +183,11 @@ async def begin(
     """Record the request, run it, and return its answer on its way.
 
     A resend with the same `Idempotency-Key` gets the first request's answer. Whatever refuses the
-    request before its work begins is recorded as how it ended, and raised.
+    request before its work begins is recorded as how it ended, and raised. A caller who goes
+    meanwhile (this is cancelled) leaves it as `_left` says.
     """
     database = chat_runtime.runtime_of(request).database
-    previous = await _previous(database, kit, ask)
+    previous = await _previous(request, kit, ask)
     async with database.session() as session:
         row, new = await requests.opened(
             session,
@@ -193,28 +196,26 @@ async def begin(
             reference=current_correlation_id(),
             background=ask.background,
             idempotency_key=idempotency_key,
+            seal=kit.seal(ask.asked()) if idempotency_key else None,
+            sent_tokens=sent(ask.sent),
             previous=previous,
         )
         await session.refresh(row)
         session.expunge(row)
+    if not new:
+        return await _again(request, kit, row, ask)
     try:
-        if not new:
-            return await _again(request, kit, row, ask)
         return await _run(request, kit, ask, row, previous)
-    except BaseException as refusal:
-        code = (
-            refusal.code.value
-            if isinstance(refusal, ApiError)
-            else refusal.fault.code
-            if isinstance(refusal, RefusedError)
-            else INTERNAL
-        )
-        if new:
-            await asyncio.shield(_finish(database, row.id, KitRequestStatus.FAILED, code=code))
+    except asyncio.CancelledError:
+        await _unbroken(_left(request, kit.principal, row, None))
+        raise
+    except Exception as refusal:
+        await _finish(database, row.id, KitRequestStatus.FAILED, code=_told_as(refusal).code)
         raise
 
 
-async def _previous(database: Database, kit: KitPrincipal, ask: Ask) -> KitRequest | None:
+async def _previous(request: Request, kit: KitPrincipal, ask: Ask) -> KitRequest | None:
+    """The request whose answer `ask` continues."""
     if ask.previous is None:
         return None
     param = "previous_response_id"
@@ -224,6 +225,7 @@ async def _previous(database: Database, kit: KitPrincipal, ask: Ask) -> KitReque
             "in `input`.",
             param=param,
         )
+    database = chat_runtime.runtime_of(request).database
     async with database.session() as session:
         try:
             row = await requests.read(session, ask.previous, key=kit.key)
@@ -232,12 +234,13 @@ async def _previous(database: Database, kit: KitPrincipal, ask: Ask) -> KitReque
                 "There is no response with this id for this key.", param=param
             ) from None
         session.expunge(row)
-    if row.message_id is None or row.thread_id is None:
+    if row.message_id is None:
         raise RefusedError(
             "This response has no answer to continue from. Read it first, and continue once its "
             "`status` is `completed`.",
             param=param,
         )
+    await _written(database, row)
     return row
 
 
@@ -259,35 +262,25 @@ async def _run(
     for said in ask.history:
         files.require_few(said.files)
     files.require_few(ask.files)
-    taken = await files.taken(request, kit.principal, ask.all_files)
-
-    async with chat.database.session() as session:
-        if previous is not None and previous.thread_id is not None:
-            thread = await kit_threads.continue_kit_thread(
-                session, key=kit.key, thread_id=previous.thread_id
-            )
-        else:
-            thread = await kit_threads.open_kit_thread(
-                session,
-                key=kit.key,
-                history=[
-                    HistoryMessage(
-                        role=MessageRole(said.role.value),
-                        content=said.text,
-                        attachment_ids=[taken[file] for file in said.files],
-                    )
-                    for said in ask.history
-                ],
-            )
-        thread_id = thread.id
-        await requests.attached(session, row.id, thread_id=thread_id)
+    await _require_worth(request, kit, ask, chosen)
+    taken = await files.taken(request, kit, ask.all_files)
     asked = _Asked(
         request=request,
         kit=kit,
         ask=ask,
         row=row,
-        thread_id=thread_id,
-        through=previous.message_id if previous is not None else None,
+        opening=Opening(
+            key=kit.key,
+            history=[
+                HistoryMessage(
+                    role=MessageRole(said.role.value),
+                    content=said.text,
+                    attachment_ids=[taken[file] for file in said.files],
+                )
+                for said in ask.history
+            ],
+            continues=previous.message_id if previous is not None else None,
+        ),
         skills=chosen,
         attachments=tuple(dict.fromkeys(taken[file] for file in ask.files)),
         files=tuple(taken[file] for file in ask.all_files),
@@ -296,14 +289,32 @@ async def _run(
     match ask.experience:
         case Experience.EULEN:
             return await _turn(asked)
-        case Experience.DEEP_RESEARCH:
-            return await _research(asked)
-        case Experience.COUNCIL:
-            return await _council(asked)
+        case Experience.DEEP_RESEARCH | Experience.COUNCIL:
+            return await _long(asked)
         case Experience.WRITER:
             return _composed(asked, _draft)
         case Experience.FLASHCARDS | Experience.QUIZ:
             return _composed(asked, _cards)
+
+
+async def _require_worth(
+    request: Request, kit: KitPrincipal, ask: Ask, chosen: tuple[Skill, ...]
+) -> None:
+    """Refuse a request that could not be answered anyway before its files are stored and read:
+    they stay, and reading them is paid for. Admission itself is the work's own, later."""
+    if not any(isinstance(file, Inline) for file in ask.all_files):
+        return
+    runtime = chat_runtime.runtime_of(request)
+    if ask.experience is Experience.EULEN:
+        await conductor.require_fit(
+            runtime, kit.user, chosen, caller.under(ask.instructions, ask.question)
+        )
+    async with runtime.database.session() as session:
+        refused = await runtime.metered.credits.message_refusal(
+            session, kit.principal.entitlements.subscription, now=datetime.now(UTC)
+        )
+    if refused is not None:
+        raise refusal_error(refused)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,231 +325,54 @@ class _Asked:
     kit: KitPrincipal
     ask: Ask
     row: KitRequest
-    thread_id: uuid.UUID
-    through: uuid.UUID | None
+    opening: Opening
     skills: tuple[Skill, ...]
     attachments: tuple[uuid.UUID, ...]
     """The question's own files."""
 
     files: tuple[uuid.UUID, ...]
-    """Every file of the conversation, in the order it was sent."""
+    """Every file the request brought, in the order it was sent."""
 
     language: Language
 
+    def linked(self, work: str) -> Linked:
+        """Ties the work, by its column, to the request, in the transaction that opens it: a
+        process that dies next leaves either both or neither."""
 
-# ------------------------------------------------------------- work a worker carries out ---
+        async def tie(session: AsyncSession, thread_id: uuid.UUID, work_id: uuid.UUID) -> None:
+            await requests.attached(session, self.row.id, thread_id=thread_id, **{work: work_id})
 
-
-async def _turn(asked: _Asked) -> Work:
-    runtime = chat_runtime.runtime_of(asked.request)
-    kit = asked.kit
-    submitted = await conductor.submit(
-        runtime,
-        user=kit.user,
-        entitled=kit.principal.entitlements.capabilities.study_group_membership,
-        thread_id=asked.thread_id,
-        kind=TurnRequestKind.SEND,
-        mode=TurnRequestMode.QUEUE,
-        content=asked.ask.question,
-        source=None,
-        scope=None,
-        idempotency_key=None,
-        attachment_ids=asked.attachments,
-        skills=asked.skills,
-        through=asked.through,
-        instructions=asked.ask.instructions,
-        level=asked.ask.effort,
-        kit_key_id=kit.key.id,
-    )
-    async with runtime.database.session() as session:
-        await requests.attached(session, asked.row.id, turn_request_id=submitted.request_id)
-    if submitted.refused is not None:
-        raise submitted.refused
-    return _followed_turn(
-        asked.request,
-        kit,
-        asked.row,
-        submitted.request_id,
-        limit=asked.ask.limit,
-        files=asked.files,
-    )
+        return tie
 
 
-def _followed_turn(
-    request: Request,
-    kit: KitPrincipal,
-    row: KitRequest,
-    turn_request_id: uuid.UUID,
-    *,
-    limit: int | None = None,
-    files: Sequence[uuid.UUID] = (),
-) -> Work:
-    runtime = chat_runtime.runtime_of(request)
-
-    async def stop() -> None:
-        await stop_turn(request, kit, turn_request_id)
-
-    return _following(
-        runtime.database,
-        row,
-        conductor.submission_events(runtime, turn_request_id),
-        stop,
-        language=Language.EN,  # a turn has no steps to word
-        limit=limit,
-        files=files,
-    )
+async def _unbroken[T](doing: Coroutine[Any, Any, T]) -> T:
+    """`doing`, to its end even where whoever waits for it is cancelled, and only then cancelled:
+    what it commits outside its own transaction (an admission) is never left without an owner."""
+    task = asyncio.ensure_future(doing)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        raise
 
 
-async def stop_turn(request: Request, kit: KitPrincipal, turn_request_id: uuid.UUID) -> None:
-    """Stop a turn that is running, or take it back while it waits."""
-    runtime = chat_runtime.runtime_of(request)
-    entitled = kit.principal.entitlements.capabilities.study_group_membership
-    async with runtime.database.session() as session:
-        turn = await session.get_one(TurnRequest, turn_request_id)
-        waiting, generation_id = turn.status is TurnRequestStatus.PENDING, turn.generation_id
-    if waiting:
-        try:
-            await conductor.withdraw(
-                runtime, request_id=turn_request_id, user=kit.user, entitled=entitled
-            )
-            return
-        except ApiError:
-            # It began in between, so it is stopped like any other.
-            async with runtime.database.session() as session:
-                turn = await session.get_one(TurnRequest, turn_request_id)
-                generation_id = turn.generation_id
-    if generation_id is not None:
-        await conductor.stop(runtime, generation_id=generation_id, user=kit.user, entitled=entitled)
+async def _meanwhile(doing: asyncio.Future[Any]) -> AsyncGenerator[Quiet]:
+    """A `Quiet` for every `KEEP_ALIVE_SECONDS` that `doing` takes. Whoever stops listening stops
+    it."""
+    try:
+        while not doing.done():
+            await asyncio.wait({doing}, timeout=KEEP_ALIVE_SECONDS)
+            if not doing.done():
+                yield Quiet()
+    finally:
+        if not doing.done():
+            doing.cancel()
+            await asyncio.wait({doing})
 
 
-async def _research(asked: _Asked) -> Work:
-    runtime = agent_runtime.runtime_of(asked.request)
-    await _carried(asked)
-    run_id = await asking.research(
-        runtime,
-        user=asked.kit.user,
-        subscription=asked.kit.principal.entitlements.subscription,
-        thread_id=asked.thread_id,
-        query=asked.ask.question,
-        confirmed=True,
-        skills=asked.skills,
-        instructions=asked.ask.instructions,
-        level=asked.ask.effort,
-    )
-    async with runtime.database.session() as session:
-        await requests.attached(session, asked.row.id, deep_research_run_id=run_id)
-    return _followed_research(asked.request, asked.kit, asked.row, run_id, asked.language)
-
-
-def _followed_research(
-    request: Request, kit: KitPrincipal, row: KitRequest, run_id: uuid.UUID, language: Language
-) -> Work:
-    runtime = agent_runtime.runtime_of(request)
-
-    async def stop() -> None:
-        await asking.cancel_research(
-            runtime,
-            run_id,
-            user_id=kit.user.id,
-            subscription=kit.principal.entitlements.subscription,
-        )
-
-    return _following(
-        runtime.database, row, asking.research_events(runtime, run_id), stop, language=language
-    )
-
-
-async def _council(asked: _Asked) -> Work:
-    runtime = agent_runtime.runtime_of(asked.request)
-    await _carried(asked)
-    session_id = await asking.council(
-        runtime,
-        user=asked.kit.user,
-        subscription=asked.kit.principal.entitlements.subscription,
-        thread_id=asked.thread_id,
-        question=asked.ask.question,
-        skills=asked.skills,
-        instructions=asked.ask.instructions,
-        level=asked.ask.effort,
-    )
-    async with runtime.database.session() as session:
-        await requests.attached(session, asked.row.id, council_session_id=session_id)
-    return _followed_council(asked.request, asked.kit, asked.row, session_id, asked.language)
-
-
-def _followed_council(
-    request: Request, kit: KitPrincipal, row: KitRequest, session_id: uuid.UUID, language: Language
-) -> Work:
-    runtime = agent_runtime.runtime_of(request)
-
-    async def stop() -> None:
-        await asking.cancel_council(
-            runtime,
-            session_id,
-            user_id=kit.user.id,
-            subscription=kit.principal.entitlements.subscription,
-        )
-
-    return _following(
-        runtime.database, row, asking.council_events(runtime, session_id), stop, language=language
-    )
-
-
-async def _carried(asked: _Asked) -> None:
-    """Put the words of the request's files in the thread a run or a session reads.
-
-    Those read the conversation and not its attachments, so a file sent with a question to one
-    would otherwise be passed over in silence."""
-    if not asked.files:
-        return
-    database = chat_runtime.runtime_of(asked.request).database
-    message_id = await _say(asked, "", asked.files)
-    carried = await _read(asked, [message_id])
-    async with database.session() as session:
-        message = await session.get_one(Message, message_id)
-        message.content = _written_out(carried)
-
-
-# ------------------------------------------------------- work the request itself carries out ---
-
-
-def _composed(asked: _Asked, write: Callable[[_Asked], Awaitable[str]]) -> Work:
-    database = chat_runtime.runtime_of(asked.request).database
-
-    async def events() -> AsyncGenerator[Event]:
-        writing = asyncio.ensure_future(write(asked))
-        try:
-            while not writing.done():
-                await asyncio.wait({writing}, timeout=KEEP_ALIVE_SECONDS)
-                if not writing.done():
-                    yield Quiet()
-            found = _failure(writing)
-            if found is not None:
-                work.ended = True
-                await _finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code)
-                yield Failed(found)
-                return
-            work.ended = True
-            yield Passage(writing.result())
-            yield Finished()
-        finally:
-            if not writing.done():
-                writing.cancel()
-                await asyncio.wait({writing})
-
-    async def stop() -> None:
-        """Nothing to stop: the work ended with `events`."""
-
-    work = Work(row=asked.row, events=events(), stop=stop, database=database)
-    return work
-
-
-def _failure(writing: asyncio.Future[str]) -> Fault | None:
-    """Why the work came to nothing, or `None` where it did not."""
-    error = writing.exception()
+def _told_as(error: BaseException) -> Fault:
+    """A failure of the work, in the Kit's words."""
     match error:
-        case None:
-            return None
         case RefusedError():
             return error.fault
         case ApiError():
@@ -553,10 +387,136 @@ def _failure(writing: asyncio.Future[str]) -> Fault | None:
     return fault(INTERNAL, status_code=500)
 
 
-async def _draft(asked: _Asked) -> str:
+# ------------------------------------------------------------- work a worker carries out ---
+
+
+async def _turn(asked: _Asked) -> Work:
+    await _unbroken(
+        conductor.submit_from_kit(
+            chat_runtime.runtime_of(asked.request),
+            user=asked.kit.user,
+            opening=asked.opening,
+            linked=asked.linked("turn_request_id"),
+            content=asked.ask.question,
+            attachment_ids=asked.attachments,
+            skills=asked.skills,
+            instructions=asked.ask.instructions,
+            level=asked.ask.effort,
+        )
+    )
+    return await _followed(asked)
+
+
+async def _long(asked: _Asked) -> Work:
+    """A Deep Research run or a Council session, begun once the request's files have been read.
+
+    A caller who is connected is told meanwhile that the connection is alive. One who asked for it
+    in the background is waiting for its id, which names work that has begun."""
+    if asked.ask.background:
+        await _begin_long(asked)
+        return await _followed(asked)
+    return _asked_for(asked, lambda work: _long_events(asked, work))
+
+
+async def _long_events(asked: _Asked, work: Work) -> AsyncGenerator[Event]:
+    database = chat_runtime.runtime_of(asked.request).database
+    beginning = asyncio.ensure_future(_begin_long(asked))
+    async with contextlib.aclosing(_meanwhile(beginning)) as waiting:
+        async for quiet in waiting:
+            yield quiet
+    if (refusal := beginning.exception()) is not None:
+        found = _told_as(refusal)
+        work.ended = True
+        await _finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code)
+        yield Failed(found)
+        return
+    async with contextlib.aclosing(_follow(asked, work, await _linked_row(asked))) as events:
+        async for event in events:
+            yield event
+
+
+async def _begin_long(asked: _Asked) -> None:
+    runtime = agent_runtime.runtime_of(asked.request)
+    research = asked.ask.experience is Experience.DEEP_RESEARCH
+    earlier = await _earlier(asked)
+    material = _written_out(await _read(asked, (*earlier.files, *asked.files)))
+    await _unbroken(
+        (asking.research_from_kit if research else asking.council_from_kit)(
+            runtime,
+            user=asked.kit.user,
+            subscription=asked.kit.principal.entitlements.subscription,
+            asked=asking.FromKit(
+                opening=asked.opening,
+                linked=asked.linked("deep_research_run_id" if research else "council_session_id"),
+                question=asked.ask.question,
+                attachment_ids=asked.attachments,
+                material=material or None,
+                skills=asked.skills,
+                instructions=asked.ask.instructions,
+                level=asked.ask.effort,
+            ),
+        )
+    )
+
+
+# ------------------------------------------------------- work the request itself carries out ---
+
+
+class _Keeping:
+    """Whether a finished piece of work is being stored. From there on it is the caller's, whether
+    they stay or not, and is charged: cancelling it then would leave one without the other."""
+
+    begun = False
+
+
+def _composed(asked: _Asked, write: Callable[[_Asked, _Keeping], Coroutine[Any, Any, str]]) -> Work:
+    return _asked_for(asked, lambda work: _composed_events(asked, work, write))
+
+
+async def _composed_events(
+    asked: _Asked, work: Work, write: Callable[[_Asked, _Keeping], Coroutine[Any, Any, str]]
+) -> AsyncGenerator[Event]:
+    database = chat_runtime.runtime_of(asked.request).database
+    keeping = _Keeping()
+    barred: ApiError | None = None
+    writing = asyncio.ensure_future(write(asked, keeping))
+    try:
+        while not writing.done():
+            await asyncio.wait({writing}, timeout=KEEP_ALIVE_SECONDS)
+            if writing.done():
+                break
+            if not keeping.begun and (barred := await _barred(database, asked.kit.key)) is not None:
+                break
+            yield Quiet()
+    finally:
+        if not writing.done():
+            if not keeping.begun:
+                writing.cancel()
+            await asyncio.wait({writing})
+    work.ended = True
+    refusal = barred or writing.exception()
+    if refusal is not None:
+        found = _told_as(refusal)
+        await _finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code)
+        yield Failed(found)
+        return
+    yield Passage(writing.result())
+    yield Finished()
+
+
+async def _barred(database: Database, key: KitKey) -> ApiError | None:
+    """Why work asked for with `key` may not go on: its owner ended it, or told it to forget them
+    when the work knows them."""
+    async with database.session() as session:
+        now = await session.get_one(KitKey, key.id)
+    if now.revoked_at is not None:
+        return errors.kit_key_invalid()
+    return errors.provider_unavailable() if key.knows_me and not now.knows_me else None
+
+
+async def _draft(asked: _Asked, keeping: _Keeping) -> str:
     runtime = workspace_runtime.runtime_of(asked.request)
-    said = await _gathered(asked)
-    instruction = said.everything
+    instruction = (await _said(asked)).everything
     if len(instruction) > drafting.WHOLE_DOCUMENT_CHARACTERS:
         raise RefusedError(
             f"The conversation and its files come to more than "
@@ -568,7 +528,15 @@ async def _draft(asked: _Asked) -> str:
     reader = asked.kit.reader(asked.ask.question)
     async with runtime.database.session() as session:
         audience = await audience_of(session, reader)
-    drafted = await drafting.compose(
+
+    async def keep(drafted: drafting.Drafted) -> str:
+        content = writer_content.validate(
+            EditorKind.DOC, drafted.content, diagram_max_characters=runtime.diagram_max_characters
+        )
+        assert isinstance(content, writer_content.DocContent)
+        return await _keep(asked, keeping, markdown.written(content), drafted.reservation_id)
+
+    return await drafting.compose(
         metered=runtime.metered,
         subscription=asked.kit.principal.entitlements.subscription,
         instruction=instruction,
@@ -578,17 +546,13 @@ async def _draft(asked: _Asked) -> str:
         caller_instructions=asked.ask.instructions,
         diagram_max_characters=runtime.diagram_max_characters,
         max_content_bytes=runtime.document_content_max_bytes,
+        keep=keep,
     )
-    content = writer_content.validate(
-        EditorKind.DOC, drafted.content, diagram_max_characters=runtime.diagram_max_characters
-    )
-    assert isinstance(content, writer_content.DocContent)
-    return await _keep(asked, markdown.written(content), drafted.reservation_id)
 
 
-async def _cards(asked: _Asked) -> str:
+async def _cards(asked: _Asked, keeping: _Keeping) -> str:
     runtime = workspace_runtime.runtime_of(asked.request)
-    said = await _gathered(asked)
+    said = await _said(asked)
     material = (
         card_material.Material(
             pieces=tuple(
@@ -602,7 +566,12 @@ async def _cards(asked: _Asked) -> str:
     async with runtime.database.session() as session:
         audience = await audience_of(session, reader)
     quiz = asked.ask.experience is Experience.QUIZ
-    composed = await card_generation.compose(
+
+    async def keep(composed: card_generation.Composed) -> str:
+        answer = json.dumps(_card_set(composed), ensure_ascii=False, indent=2)
+        return await _keep(asked, keeping, answer, composed.reservation_id)
+
+    return await card_generation.compose(
         metered=runtime.metered,
         subscription=asked.kit.principal.entitlements.subscription,
         material=material,
@@ -613,8 +582,12 @@ async def _cards(asked: _Asked) -> str:
         skills=asked.skills,
         caller_instructions=asked.ask.instructions,
         request_text=asked.ask.question,
+        keep=keep,
     )
-    answer = {
+
+
+def _card_set(composed: card_generation.Composed) -> dict[str, Any]:
+    return {
         "title": composed.generated.title.strip(),
         "kind": composed.kind.value,
         "cards": [
@@ -635,9 +608,33 @@ async def _cards(asked: _Asked) -> str:
             for card in composed.rows
         ],
     }
-    return await _keep(
-        asked, json.dumps(answer, ensure_ascii=False, indent=2), composed.reservation_id
-    )
+
+
+async def _keep(asked: _Asked, keeping: _Keeping, answer: str, reservation_id: uuid.UUID) -> str:
+    """Store the finished work: the conversation, the question and the answer in the request's
+    thread, and the request as answered. All of it or none, inside the metered action, so what
+    could not be kept is not charged for."""
+    keeping.begun = True
+    async with chat_runtime.runtime_of(asked.request).database.session() as session:
+        thread = await kit_threads.open_kit_thread(session, replace(asked.opening, begun=True))
+        await kit_threads.ask(session, thread, asked.ask.question, asked.attachments)
+        message = await service.extend(
+            session, thread, role=MessageRole.ASSISTANT, content=answer, author=asked.kit.user.id
+        )
+        await requests.attached(
+            session, asked.row.id, thread_id=thread.id, reservation_id=reservation_id
+        )
+        await requests.finished(
+            session,
+            asked.row.id,
+            KitRequestStatus.SUCCEEDED,
+            message_id=message.id,
+            used=Usage(sent=asked.row.sent_tokens or 0, answer=count_text(answer)),
+        )
+    return answer
+
+
+# ------------------------------------------------- what was said before, and its files ---
 
 
 @dataclass(frozen=True, slots=True)
@@ -659,40 +656,48 @@ def _written_out(carried: tuple[WireAttachment, ...]) -> str:
     )
 
 
-async def _gathered(asked: _Asked) -> _Said:
-    """The question kept in the thread behind what was said before it, and all of it read."""
-    database = chat_runtime.runtime_of(asked.request).database
-    await _say(asked, asked.ask.question, asked.attachments)
-    async with database.session() as session:
-        path = await service.active_path(session, asked.thread_id)
-        turns = tuple(message.content for message in path if message.content.strip())
-        ids = [message.id for message in path]
-    return _Said(turns, await _read(asked, ids))
+@dataclass(frozen=True, slots=True)
+class _Earlier:
+    """What the answer being continued was the end of."""
+
+    turns: tuple[str, ...] = ()
+    files: tuple[uuid.UUID, ...] = ()
 
 
-async def _say(asked: _Asked, content: str, attachments: Sequence[uuid.UUID]) -> uuid.UUID:
+async def _earlier(asked: _Asked) -> _Earlier:
+    if asked.opening.continues is None:
+        return _Earlier()
     async with chat_runtime.runtime_of(asked.request).database.session() as session:
-        thread = await session.get_one(Thread, asked.thread_id)
-        message = await service.extend(
-            session, thread, role=MessageRole.USER, content=content, author=asked.kit.user.id
+        path = await kit_threads.earlier(session, asked.kit.key, asked.opening.continues)
+        carried = await service.attachments_on(session, [message.id for message in path])
+        return _Earlier(
+            turns=tuple(message.content for message in path),
+            files=tuple(file.id for message in path for file in carried.get(message.id, ())),
         )
-        await attachment_context.attach(session, message.id, attachments)
-        return message.id
 
 
-async def _read(asked: _Asked, message_ids: Sequence[uuid.UUID]) -> tuple[WireAttachment, ...]:
-    """The words of the files these messages carry, once they have been read. A file that holds
-    none this work can use is refused by name: an answer that quietly left it out would look like
-    one that had read it."""
+async def _said(asked: _Asked) -> _Said:
+    """Everything said, the question last, with the words of every file."""
+    earlier = await _earlier(asked)
+    turns = (*earlier.turns, *(said.text for said in asked.ask.history), asked.ask.question)
+    return _Said(
+        turns=tuple(turn for turn in turns if turn.strip()),
+        files=await _read(asked, (*earlier.files, *asked.files)),
+    )
+
+
+async def _read(asked: _Asked, wanted: Sequence[uuid.UUID]) -> tuple[WireAttachment, ...]:
+    """The words of these files, once they have been read. A file that holds none this work can use
+    is refused by name: an answer that quietly left it out would look like one that had read it."""
+    wanted = tuple(dict.fromkeys(wanted))
     runtime = chat_runtime.runtime_of(asked.request)
     await attachment_context.wait_until_read(
-        runtime.database, asked.files, seconds=runtime.settings.attachment_ready_wait_seconds
+        runtime.database, wanted, seconds=runtime.settings.attachment_ready_wait_seconds
     )
-    carried = await attachment_context.wire_attachments(
-        runtime.database, message_ids, byte_budget=runtime.settings.inference_attachment_byte_budget
+    found = await attachment_context.wire_files(
+        runtime.database, wanted, byte_budget=runtime.settings.inference_attachment_byte_budget
     )
-    found: list[WireAttachment] = []
-    for file in (file for message_id in message_ids for file in carried.get(message_id, ())):
+    for file in found:
         if not file.text.strip():
             raise RefusedError(
                 _UNREAD[file.state].replace("{name}", file.label),
@@ -700,8 +705,7 @@ async def _read(asked: _Asked, message_ids: Sequence[uuid.UUID]) -> tuple[WireAt
                 if file.state is AttachmentState.OVERSIZE
                 else "file_not_read",
             )
-        found.append(file)
-    return tuple(found)
+    return found
 
 
 _NO_WORDS: Final = "`{name}` holds no text that could be read. Send its text, or another file."
@@ -713,114 +717,294 @@ _UNREAD: Final[dict[AttachmentState, str]] = {
 }
 
 
-async def _keep(asked: _Asked, answer: str, reservation_id: uuid.UUID) -> str:
-    """Store the finished work as the thread's answer, so it can be read back and continued."""
-    async with chat_runtime.runtime_of(asked.request).database.session() as session:
-        thread = await session.get_one(Thread, asked.thread_id)
-        message = await service.extend(
-            session, thread, role=MessageRole.ASSISTANT, content=answer, author=asked.kit.user.id
+# ------------------------------------------------------------------------ leaving ---
+
+
+async def _left(
+    request: Request, principal: Principal, row: KitRequest, meter: Meter | None
+) -> None:
+    """What becomes of a request whose caller went before its answer ended.
+
+    **Work that can be come back to goes on**: one asked for in the background, or sent with an
+    `Idempotency-Key`, which says that a dropped connection will be tried again, and finds the
+    whole answer there, charged once. Any other is stopped, and what was written by then is kept
+    and charged, as it is when a student presses Stop. Work of the request's own ends with it."""
+    database = chat_runtime.runtime_of(request).database
+    async with database.session() as session:
+        row = await session.get_one(KitRequest, row.id)
+        await requests.settle(session, [row])
+        session.expunge(row)
+    if row.status != KitRequestStatus.RUNNING:
+        return
+    if _has_work(row):
+        if row.background or row.idempotency_key is not None:
+            return
+        await _stop(request, principal, row)
+    await _finish(
+        database,
+        row.id,
+        KitRequestStatus.CANCELLED,
+        message_id=await _partial(database, row),
+        used=meter.usage if meter is not None else None,
+    )
+
+
+def _has_work(row: KitRequest) -> bool:
+    """Whether a worker is doing it, under a row of its own."""
+    return any((row.turn_request_id, row.deep_research_run_id, row.council_session_id))
+
+
+async def _partial(database: Database, row: KitRequest) -> uuid.UUID | None:
+    """The message a stopped answer is being written in. A run or a session writes none until it
+    is done."""
+    if row.turn_request_id is None:
+        return None
+    async with database.session() as session:
+        turn = await session.get_one(TurnRequest, row.turn_request_id)
+        return (await session.get_one(Generation, turn.generation_id)).message_id
+
+
+async def _stop(request: Request, principal: Principal, row: KitRequest) -> None:
+    """Stop the work of `row` where it is still going on, charged for what it did."""
+    try:
+        if row.turn_request_id is not None:
+            runtime = chat_runtime.runtime_of(request)
+            async with runtime.database.session() as session:
+                turn = await session.get_one(TurnRequest, row.turn_request_id)
+            assert turn.generation_id is not None  # a Kit turn starts as it is stored
+            await conductor.stop(
+                runtime, generation_id=turn.generation_id, user=principal.user, entitled=False
+            )
+        elif row.deep_research_run_id is not None:
+            await asking.cancel_research(
+                agent_runtime.runtime_of(request),
+                row.deep_research_run_id,
+                user_id=principal.user_id,
+                subscription=principal.entitlements.subscription,
+            )
+        elif row.council_session_id is not None:
+            await asking.cancel_council(
+                agent_runtime.runtime_of(request),
+                row.council_session_id,
+                user_id=principal.user_id,
+                subscription=principal.entitlements.subscription,
+            )
+    except ApiError:
+        logger.info("A Kit answer had nothing left to stop")
+
+
+async def cancel(request: Request, kit: KitPrincipal, row: KitRequest) -> None:
+    """Stop the work of a request that is still running, as its caller asks."""
+    if not _has_work(row):
+        raise RefusedError(
+            "This response ends with the connection that asked for it. Close that one to stop it.",
+            code="not_cancellable",
+            status_code=409,
         )
-        await requests.attached(session, asked.row.id, reservation_id=reservation_id)
-        await requests.finished(
-            session, asked.row.id, KitRequestStatus.SUCCEEDED, message_id=message.id
+    await _stop(request, kit.principal, row)
+    database = chat_runtime.runtime_of(request).database
+    await _finish(
+        database,
+        row.id,
+        KitRequestStatus.CANCELLED,
+        message_id=await _partial(database, row),
+    )
+
+
+async def stop_all(
+    request: Request, principal: Principal, key_id: uuid.UUID, *, knowing: bool = False
+) -> None:
+    """Stop what one of the account's keys has running: all of it once the key is ended, or only
+    what may know its owner (`knowing`) once it may not. What a request is writing itself stops at
+    its next look at the key (`_barred`)."""
+    database = chat_runtime.runtime_of(request).database
+    wanted = select(KitRequest).where(
+        KitRequest.kit_key_id == key_id, KitRequest.status == KitRequestStatus.RUNNING
+    )
+    if knowing:
+        wanted = wanted.join(Thread, Thread.id == KitRequest.thread_id).where(
+            Thread.kit_knows_me.is_(True)
         )
-    return answer
+    async with database.session() as session:
+        rows = list((await session.scalars(wanted)).all())
+        session.expunge_all()
+    for row in rows:
+        await _stop(request, principal, row)
 
 
 # ---------------------------------------------------------------------------- following ---
 
 
-def _following(
-    database: Database,
+def _asked_for(asked: _Asked, events: Callable[[Work], AsyncGenerator[Event]]) -> Work:
+    """A new request's work, whose first caller this is."""
+    return _work(
+        asked.request,
+        asked.kit,
+        asked.row,
+        # Begins with what the caller sent, and counts what they are given.
+        Meter(asked.row.sent_tokens or 0, thought=asked.ask.show_thought),
+        events,
+    )
+
+
+def _work(
+    request: Request,
+    kit: KitPrincipal,
     row: KitRequest,
-    published: AsyncGenerator[Published | None],
-    stop: Ender,
+    meter: Meter,
+    events: Callable[[Work], AsyncGenerator[Event]],
+    *,
+    replayed: bool = False,
+) -> Work:
+    work = Work(
+        row=row,
+        meter=meter,
+        leave=lambda: _left(request, kit.principal, row, meter),
+        replayed=replayed,
+    )
+    work.events = events(work)
+    return work
+
+
+async def _followed(asked: _Asked) -> Work:
+    """Work that has begun, followed by the one who asked for it."""
+    row = await _linked_row(asked)
+    return _asked_for(asked, lambda work: _follow(asked, work, row))
+
+
+async def _linked_row(asked: _Asked) -> KitRequest:
+    async with chat_runtime.runtime_of(asked.request).database.session() as session:
+        row = await session.get_one(KitRequest, asked.row.id)
+        session.expunge(row)
+    return row
+
+
+def _follow(asked: _Asked, work: Work, row: KitRequest) -> AsyncGenerator[Event]:
+    return _following(
+        asked.request,
+        asked.kit,
+        row,
+        work,
+        language=asked.language,
+        limit=None if row.background else asked.ask.limit,
+        files=asked.files,
+    )
+
+
+def _published(request: Request, row: KitRequest) -> AsyncGenerator[Published | None]:
+    if row.turn_request_id is not None:
+        return conductor.submission_events(chat_runtime.runtime_of(request), row.turn_request_id)
+    agents = agent_runtime.runtime_of(request)
+    if row.deep_research_run_id is not None:
+        return asking.research_events(agents, row.deep_research_run_id)
+    assert row.council_session_id is not None
+    return asking.council_events(agents, row.council_session_id)
+
+
+async def _following(
+    request: Request,
+    kit: KitPrincipal,
+    row: KitRequest,
+    work: Work,
     *,
     language: Language,
-    limit: int | None = None,
+    limit: int | None,
     files: Sequence[uuid.UUID] = (),
-) -> Work:
-    """A worker's events as the protocols' own, and the request closed with the work."""
+) -> AsyncGenerator[Event]:
+    """A worker's events as the protocols' own, and the request closed with the work.
+
+    A resend (`work.replayed`) reads and never writes: its ending is the one recorded for the
+    request (`read`), and a length of its own cuts only what it is shown."""
+    database = chat_runtime.runtime_of(request).database
     narrator = Narrator(language)
     withheld = Experience(row.experience) in catalogue.LONG
     shown = _Shown(limit)
     message_id: uuid.UUID | None = None
 
-    async def ended(status: KitRequestStatus, *, code: str | None = None) -> None:
+    async def ended(
+        status: KitRequestStatus, *, code: str | None = None, cut: bool = False
+    ) -> None:
         work.ended = True
-        await _finish(database, row.id, status, code=code, message_id=message_id)
-
-    async def rest() -> AsyncIterator[Event]:
-        """What of the stored answer has not been sent, then how it ended."""
-        if message_id is None:
+        if work.replayed:
             return
-        for piece in shown.after(await _stored(database, row, message_id, files)):
-            yield piece
+        await _finish(
+            database,
+            row.id,
+            status,
+            code=code,
+            message_id=message_id,
+            used=work.meter.usage,
+            cut_at=shown.length if cut else None,
+        )
 
-    async def events() -> AsyncGenerator[Event]:
-        nonlocal withheld, message_id
-        async with contextlib.aclosing(published):
-            async for event in published:
-                if event is None:
-                    yield Quiet()
-                    continue
-                data = event.data
-                match event.kind:
-                    case EventKind.ACCEPTED:
-                        answer = data["request"].get("answer_message_id")
-                        message_id = uuid.UUID(str(answer)) if answer else message_id
-                    case EventKind.GROUNDING:
-                        withheld = withheld or bool(data.get("passage_count"))
-                    case EventKind.REASONING:
-                        yield Thought(data["text"])
-                    case EventKind.RESEARCH_TRAIL:
-                        if (line := narrator.research(data)) is not None:
-                            yield Thought(line)
-                    case EventKind.COUNCIL_TRAIL:
-                        if (line := narrator.council(data)) is not None:
-                            yield Thought(line)
-                    case EventKind.DELTA if not withheld:
-                        if piece := shown.take(data["text"]):
-                            yield Passage(piece)
-                        if shown.full:
-                            # Recorded first: the stop's own ending must not read as a stop.
-                            await ended(KitRequestStatus.SUCCEEDED)
-                            await _quietly(stop)
-                            yield Finished(Ending.CUT_SHORT)
-                            return
-                    case EventKind.DONE | EventKind.STOPPED | EventKind.ERROR:
-                        if data.get("message_id"):
-                            message_id = uuid.UUID(str(data["message_id"]))
-                        code = data.get("code")
-                        if code is not None and code != ErrorCode.OUTPUT_TRUNCATED.value:
-                            message_id = None
-                            await ended(KitRequestStatus.FAILED, code=code)
-                            yield Failed(fault(code, details=data.get("details")))
-                            return
-                        async for piece_ in rest():
-                            yield piece_
-                        if event.kind is EventKind.STOPPED:
-                            await ended(KitRequestStatus.CANCELLED)
-                            yield Finished(Ending.STOPPED)
-                            return
-                        await ended(KitRequestStatus.SUCCEEDED)
-                        cut = code is not None or shown.full
-                        yield Finished(Ending.CUT_SHORT if cut else Ending.COMPLETE)
+    async with contextlib.aclosing(_published(request, row)) as published:
+        async for event in published:
+            if event is None:
+                yield Quiet()
+                continue
+            data = event.data
+            match event.kind:
+                case EventKind.ACCEPTED:
+                    answer_id = data["request"].get("answer_message_id")
+                    message_id = uuid.UUID(str(answer_id)) if answer_id else message_id
+                case EventKind.GROUNDING:
+                    withheld = withheld or bool(data.get("passage_count"))
+                case EventKind.REASONING:
+                    yield Thought(data["text"])
+                case EventKind.RESEARCH_TRAIL:
+                    if (line := narrator.research(data)) is not None:
+                        yield Thought(line)
+                case EventKind.COUNCIL_TRAIL:
+                    if (line := narrator.council(data)) is not None:
+                        yield Thought(line)
+                case EventKind.DELTA if not withheld:
+                    if piece := shown.take(data["text"]):
+                        yield Passage(piece)
+                    if shown.full:
+                        # Recorded first: the stop's own ending must not read as a stop.
+                        await ended(KitRequestStatus.SUCCEEDED, cut=True)
+                        if not work.replayed:
+                            await _stop(request, kit.principal, row)
+                        yield Finished(Ending.CUT_SHORT)
                         return
-                    case EventKind.WITHDRAWN:
-                        code = data["code"]
+                case EventKind.DONE | EventKind.STOPPED | EventKind.ERROR if work.replayed:
+                    async with database.session() as session:
+                        now = await requests.read(session, row.id, key=kit.key)
+                        session.expunge(now)
+                    answer = await read(request, now)
+                    for last in shown.after(answer.passages):
+                        yield last
+                    work.ended = True
+                    yield _end_of(answer, cut=shown.full)
+                    return
+                case EventKind.DONE | EventKind.STOPPED | EventKind.ERROR:
+                    if data.get("message_id"):
+                        message_id = uuid.UUID(str(data["message_id"]))
+                    code = data.get("code")
+                    if code is not None and code != ErrorCode.OUTPUT_TRUNCATED.value:
                         message_id = None
-                        if code == conductor.WITHDRAWN_BY_AUTHOR:
-                            await ended(KitRequestStatus.CANCELLED)
-                            yield Finished(Ending.STOPPED)
-                            return
                         await ended(KitRequestStatus.FAILED, code=code)
-                        yield Failed(fault(code))
+                        yield Failed(fault(code, details=data.get("details")))
                         return
-        yield Failed(fault(ErrorCode.PROVIDER_UNAVAILABLE.value))
+                    if message_id is not None:
+                        for last in shown.after(await _stored(database, row, message_id, files)):
+                            yield last
+                    if event.kind is EventKind.STOPPED:
+                        await ended(KitRequestStatus.CANCELLED)
+                        yield Finished(Ending.STOPPED)
+                        return
+                    await ended(KitRequestStatus.SUCCEEDED, cut=shown.full)
+                    cut = code is not None or shown.full
+                    yield Finished(Ending.CUT_SHORT if cut else Ending.COMPLETE)
+                    return
+    yield Failed(fault(ErrorCode.PROVIDER_UNAVAILABLE.value))
 
-    work = Work(row=row, events=events(), stop=stop, database=database)
-    return work
+
+def _end_of(answer: Answer, *, cut: bool = False) -> Failed | Finished:
+    """The event a recorded answer ends with."""
+    if answer.fault is not None:
+        return Failed(answer.fault)
+    return Finished(Ending.CUT_SHORT if cut else answer.ending or Ending.COMPLETE)
 
 
 class _Shown:
@@ -831,6 +1015,10 @@ class _Shown:
         self._text = ""
         self._at_most = 0
         self.full = False
+
+    @property
+    def length(self) -> int:
+        return len(self._text)
 
     def take(self, piece: str) -> str:
         """As much of `piece` as there is room for.
@@ -871,13 +1059,6 @@ class _Shown:
         return [passage for passage in left if passage.text]
 
 
-async def _quietly(stop: Ender) -> None:
-    try:
-        await stop()
-    except ApiError:
-        logger.info("An answer at its length had already ended")
-
-
 async def _stored(
     database: Database, row: KitRequest, message_id: uuid.UUID, files: Sequence[uuid.UUID]
 ) -> tuple[Passage, ...]:
@@ -889,7 +1070,7 @@ async def _stored(
             session,
             message_id=message.id,
             content=message.content,
-            owner_id=row.user_id,
+            kit_key_id=row.kit_key_id,
             files=files,
         )
 
@@ -901,131 +1082,149 @@ async def _finish(
     *,
     code: str | None = None,
     message_id: uuid.UUID | None = None,
+    used: Usage | None = None,
+    cut_at: int | None = None,
 ) -> None:
     async with database.session() as session:
-        await requests.finished(session, request_id, status, error_code=code, message_id=message_id)
+        await requests.finished(
+            session,
+            request_id,
+            status,
+            error_code=code,
+            message_id=message_id,
+            used=used,
+            cut_at=cut_at,
+        )
 
 
 # ------------------------------------------------------------------- reading it again ---
 
 
 async def _again(request: Request, kit: KitPrincipal, row: KitRequest, ask: Ask) -> Work:
-    """A resend's answer: the first request's, as it ended or as it goes on.
-
-    Leaving this one stops nothing, because the first may still have its reader."""
-    if row.experience != ask.experience:
-        raise RefusedError(
-            "This `Idempotency-Key` was already used for another request. Send a new one.",
-            code="idempotency_key_reused",
-            status_code=409,
-        )
-    database = chat_runtime.runtime_of(request).database
-    async with database.session() as session:
-        row = await requests.read(session, row.id, key=kit.key)
-        session.expunge(row)
+    """A resend's answer: the first request's, as it ended or as it goes on."""
+    row = await _once_begun(chat_runtime.runtime_of(request).database, row)
     if row.status != KitRequestStatus.RUNNING:
         answer = await read(request, row)
-        return Work(
-            row=row,
-            events=_replayed(answer),
-            stop=_nothing,
-            database=database,
-            ended=True,
-            replayed=True,
-        )
-    language = sources.language_of(ask.question)
-    if row.turn_request_id is not None:
-        work = _followed_turn(request, kit, row, row.turn_request_id, limit=ask.limit)
-    elif row.deep_research_run_id is not None:
-        work = _followed_research(request, kit, row, row.deep_research_run_id, language)
-    elif row.council_session_id is not None:
-        work = _followed_council(request, kit, row, row.council_session_id, language)
-    else:
+        return _work(request, kit, row, meter_of(row), lambda _: _replayed(answer), replayed=True)
+    if not _has_work(row):
         raise RefusedError(
             "The first request with this `Idempotency-Key` is still being answered. Try again "
             "when it has finished.",
             code="idempotency_key_in_use",
             status_code=409,
         )
-    work.stop, work.replayed = _nothing, True
-    return work
+    return _work(
+        request,
+        kit,
+        row,
+        Meter(row.sent_tokens or 0, thought=ask.show_thought),
+        lambda work: _following(
+            request,
+            kit,
+            row,
+            work,
+            language=sources.language_of(ask.question),
+            limit=None if row.background else ask.limit,
+        ),
+        replayed=True,
+    )
 
 
-async def _nothing() -> None:
-    """Leaves the work to whoever else is following it."""
+_BEGUN_WITHIN: Final = 10.0
+"""The longest a resend waits for the first request's work to begin, in seconds."""
+
+
+async def _once_begun(database: Database, row: KitRequest) -> KitRequest:
+    """`row`, once a worker has its work or it has ended: two that arrive together are answered
+    together. A draft and a card set have no worker, and nothing to wait for."""
+    if row.experience != Experience.EULEN and row.experience not in catalogue.LONG:
+        return row
+    deadline = asyncio.get_running_loop().time() + _BEGUN_WITHIN
+    while (
+        row.status == KitRequestStatus.RUNNING
+        and not _has_work(row)
+        and asyncio.get_running_loop().time() < deadline
+    ):
+        await asyncio.sleep(0.1)
+        async with database.session() as session:
+            row = await session.get_one(KitRequest, row.id)
+            session.expunge(row)
+    return row
 
 
 async def _replayed(answer: Answer) -> AsyncGenerator[Event]:
     for passage in answer.passages:
         yield passage
-    if answer.fault is not None:
-        yield Failed(answer.fault)
-    else:
-        yield Finished(answer.ending or Ending.COMPLETE)
+    yield _end_of(answer)
 
 
 async def read(request: Request, row: KitRequest) -> Answer:
-    """A request that has ended, from what was kept of it."""
+    """A request that has ended, from what was kept of it: what its first caller was given."""
     database = chat_runtime.runtime_of(request).database
     answer = Answer()
     if row.status == KitRequestStatus.FAILED:
         answer.fault = fault(row.error_code or ErrorCode.PROVIDER_UNAVAILABLE.value)
         return answer
+    whole = await _written(database, row)
     if row.message_id is not None:
         answer.passages = list(await _stored(database, row, row.message_id, ()))
     answer.ending = Ending.COMPLETE
     if row.status == KitRequestStatus.CANCELLED:
         answer.ending = Ending.STOPPED
-    elif row.turn_request_id is not None:
-        async with database.session() as session:
-            turn = await session.get_one(TurnRequest, row.turn_request_id)
-            generation = await session.get(Generation, turn.generation_id)
-        if generation is not None and generation.status is not GenerationStatus.COMPLETE:
-            answer.ending = Ending.CUT_SHORT
+    elif row.cut_at is not None:
+        answer.passages = _first(answer.passages, row.cut_at)
+        answer.ending = Ending.CUT_SHORT
+    elif not whole:
+        answer.ending = Ending.CUT_SHORT
     return answer
 
 
-async def sent_for(request: Request, row: KitRequest) -> int:
-    """What the caller sent for a request, counted again from the conversation it opened: the
-    messages that came with it, and the question of a run or a session. Instructions are not kept,
-    so they are not in it."""
-    async with chat_runtime.runtime_of(request).database.session() as session:
-        said = list(
-            (
-                await session.scalars(
-                    select(Message.content).where(
-                        Message.thread_id == row.thread_id,
-                        Message.role == MessageRole.USER,
-                        Message.created_at >= row.created_at,
-                        Message.created_at <= (row.finished_at or datetime.now(UTC)),
-                        ~exists().where(MessageAttachment.message_id == Message.id)
-                        if row.turn_request_id is None
-                        else true(),
-                    )
-                )
-            ).all()
-        )
-        if row.deep_research_run_id is not None:
-            said.append((await session.get_one(DeepResearchRun, row.deep_research_run_id)).query)
-        if row.council_session_id is not None:
-            said.append((await session.get_one(CouncilSession, row.council_session_id)).question)
-    return sent(said)
+def _first(passages: Sequence[Passage], length: int) -> list[Passage]:
+    """The first `length` characters of an answer. A piece cut through loses its marker, and with
+    it its sources."""
+    kept: list[Passage] = []
+    for passage in passages:
+        if len(passage.text) > length:
+            if length:
+                kept.append(Passage(passage.text[:length]))
+            break
+        kept.append(passage)
+        length -= len(passage.text)
+    return kept
 
 
-async def cancel(request: Request, kit: KitPrincipal, row: KitRequest) -> None:
-    """Stop the work of a request that is still running."""
-    language = Language.EN
-    if row.turn_request_id is not None:
-        work = _followed_turn(request, kit, row, row.turn_request_id)
-    elif row.deep_research_run_id is not None:
-        work = _followed_research(request, kit, row, row.deep_research_run_id, language)
-    elif row.council_session_id is not None:
-        work = _followed_council(request, kit, row, row.council_session_id, language)
-    else:
-        raise RefusedError(
-            "This response ends with the connection that asked for it. Close that one to stop it.",
-            code="not_cancellable",
-            status_code=409,
-        )
-    await work.events.aclose()
-    await _quietly(work.stop)
+_WRITTEN_WITHIN: Final = 10.0
+"""The longest a reader waits for a stopped answer's last words, in seconds. Its worker notices a
+stop within one."""
+
+
+async def _written(database: Database, row: KitRequest) -> bool:
+    """Whether an answer came to its own end. One that was stopped, by its caller or by the length
+    they asked for, is recorded as ended before its worker has put the last words down, so that is
+    waited for first."""
+    if row.turn_request_id is None:
+        return True
+    deadline = asyncio.get_running_loop().time() + _WRITTEN_WITHIN
+    while True:
+        async with database.session() as session:
+            turn = await session.get_one(TurnRequest, row.turn_request_id)
+            generation = await session.get_one(Generation, turn.generation_id)
+        if generation.status not in (GenerationStatus.QUEUED, GenerationStatus.STREAMING):
+            return generation.status is GenerationStatus.COMPLETE
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.1)
+
+
+def meter_of(row: KitRequest) -> Meter:
+    """The count of an answer read again: what its caller was told, or what it comes to now where
+    nobody was there to be told."""
+    told = (
+        Usage(row.sent_tokens or 0, row.answer_tokens, row.thought_tokens or 0)
+        if row.answer_tokens is not None
+        else None
+    )
+    return Meter(row.sent_tokens or 0, told=told)
+
+
+__all__ = ["Work", "begin", "cancel", "meter_of", "read", "stop_all"]

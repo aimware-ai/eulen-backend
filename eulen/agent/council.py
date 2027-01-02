@@ -360,6 +360,7 @@ async def start(
     now: datetime | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
+    material: str | None = None,
     instructions: str | None = None,
     level: str | None = None,
 ) -> CouncilSession:
@@ -382,10 +383,10 @@ async def start(
     has already proved the student may post in that thread (`chat.service.postable`), because the
     answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
 
-    `instructions` and `level` are what a caller of the Eulen Kit asked of this one answer
-    (§16.7): its own instructions, which travel in the context, and a reasoning level in place of
-    the student's. In a Kit thread whose key may not know its owner, `user` is read as a stranger
-    (`kit_threads.reader_of`) for everything but the charge.
+    `material`, `instructions` and `level` are what a caller of the Eulen Kit sent for this one
+    answer (§16.7): the words of its files and its own instructions, which travel in the context,
+    and a reasoning level in place of the student's. In a Kit thread whose key may not know its
+    owner, `user` is read as a stranger (`kit_threads.reader_of`) for everything but the charge.
 
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
     existing session is returned before anything is admitted, so a double-click convenes one
@@ -417,6 +418,7 @@ async def start(
         thread_id,
         user=user,
         limit=credit_service.settings.agent_context_max_messages,
+        material=material,
         instructions=instructions,
     )
 
@@ -629,12 +631,20 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             return Outcome("terminal")
         subscription = await resolve_subscription(session, row.user_id)
         reservation = await reservation_for(session, row.reservation_id)
+        asker = await session.get(Thread, row.thread_id) if row.thread_id is not None else None
+        refused = (
+            await kit_threads.refused(
+                session, asker, subscription, started=row.status is CouncilStatus.RUNNING
+            )
+            if asker is not None
+            else None
+        )
         if reservation is None:
             row.status = CouncilStatus.FAILED
             row.finished_at = now
             runs.surrender(row)
             ended = ("failed", row.thread_id, row.user_id)
-        elif row.cancel_requested_at is not None or user.is_shut_out:
+        elif row.cancel_requested_at is not None or user.is_shut_out or refused is not None:
             await _close_cancelled(c.credits, session, row, subscription, at=now)
             ended = ("cancelled", row.thread_id, row.user_id)
         else:

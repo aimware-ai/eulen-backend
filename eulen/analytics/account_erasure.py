@@ -158,7 +158,6 @@ STEPS: Final[tuple[Step, ...]] = (
     Step("study_group_members", f"user_id = :account OR group_id IN {_GROUPS}"),
     Step("study_groups", "owner_user_id = :account"),
     Step("threads", "user_id = :account"),
-    Step("kit_keys", "user_id = :account"),
     # Files: chat uploads and the Library, with everything read out of them.
     Step("corpus_chunk_embeddings", f"chunk_id IN {_CHUNKS}"),
     Step("corpus_chunks", f"document_id IN {_SOURCES}"),
@@ -173,6 +172,8 @@ STEPS: Final[tuple[Step, ...]] = (
     Step("library_items", "user_id = :account"),
     Step("corpus_documents", "owner_user_id = :account"),
     Step("attachments", "owner_user_id = :account"),
+    # After the conversations and the files that name them.
+    Step("kit_keys", "user_id = :account"),
     Step("reference_import_records", "user_id = :account"),
     Step("reference_file_imports", "user_id = :account"),
     Step("reference_manager_connections", "user_id = :account"),

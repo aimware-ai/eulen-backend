@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import mimetypes
 import re
@@ -34,6 +35,8 @@ from typing import Any, Final, NoReturn
 from fastapi import Request
 
 from eulen.accounts.errors import ErrorCode
+from eulen.chat.kit_threads import MAX_HISTORY_CHARACTERS, MAX_HISTORY_MESSAGES
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.inference import caller
 from eulen.kit.catalogue import CARDS, LONG, named
 from eulen.kit.envelopes import RefusedError
@@ -57,7 +60,8 @@ class Upload:
 
     id: uuid.UUID
     param: str
-    image: bool = False
+    document: int | None = None
+    """Its place among the request's documents, in the protocol that counts them (`messages`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +72,7 @@ class Inline:
     mime: str
     content: bytes
     param: str
-    image: bool = False
+    document: int | None = None
 
 
 File = Upload | Inline
@@ -126,6 +130,32 @@ class Ask:
         for turn in self.history:
             yield turn.text
         yield self.question
+
+    def asked(self) -> bytes:
+        """What was asked, the same bytes for the same request however it was written down. How the
+        answer is to be delivered is not in it: a resend may ask for a stream, or for less."""
+
+        def files(found: tuple[File, ...]) -> list[list[str]]:
+            return [
+                [file.id.hex]
+                if isinstance(file, Upload)
+                else [file.filename, file.mime, hashlib.sha256(file.content).hexdigest()]
+                for file in found
+            ]
+
+        return json.dumps(
+            [
+                self.experience.value,
+                self.question,
+                files(self.files),
+                [[turn.role.value, turn.text, files(turn.files)] for turn in self.history],
+                self.previous.hex if self.previous is not None else None,
+                self.instructions,
+                self.effort,
+                list(self.options.skills),
+                self.options.count,
+            ]
+        ).encode()
 
 
 # ------------------------------------------------------------------- reading fields ---
@@ -226,6 +256,7 @@ def options_of(body: Mapping[str, Any], experience: Experience) -> Options:
     found = object_of(raw, EXTENSION)
     for name in found:
         if name not in ("skills", "count"):
+            clean(name, EXTENSION)
             raise RefusedError(
                 f"`{EXTENSION}` has no option called `{name}`. It takes `skills` and `count`.",
                 param=f"{EXTENSION}.{name}",
@@ -235,6 +266,8 @@ def options_of(body: Mapping[str, Any], experience: Experience) -> Options:
         not isinstance(skills, list) or not all(isinstance(skill, str) for skill in skills)
     ):
         wrong(f"{EXTENSION}.skills", "a list of skill ids")
+    for skill in skills or ():
+        clean(skill, f"{EXTENSION}.skills")
     count = found.get("count")
     if count is not None:
         if experience not in CARDS:
@@ -257,23 +290,30 @@ def effort_of(value: object, param: str, experience: Experience) -> str | None:
         wrong(param, "a string")
     if experience in CARDS or experience is Experience.WRITER:
         unsupported(param, f"`{experience}` has no reasoning levels. Leave `{param}` out.")
-    return value
+    return clean(value, param)
 
 
-def no_tools(tools: object, param: str, *, searches: Iterable[str]) -> None:
+def no_tools(body: Mapping[str, Any], *, search: str) -> None:
     """Accept no tools, or the protocol's own web search; refuse anything the caller would have to
-    run, because Eulen would never call it."""
-    if tools is None:
-        return
-    prefixes = tuple(searches)
-    for index, tool in enumerate(list_of(tools, param)):
-        kind = object_of(tool, f"{param}[{index}]").get("type")
-        if not isinstance(kind, str) or not kind.startswith(prefixes):
+    run or to reach, because Eulen would never call it, and a tool it is told to use."""
+    for index, tool in enumerate(list_of(body.get("tools") or [], "tools")):
+        kind = object_of(tool, f"tools[{index}]").get("type")
+        if not isinstance(kind, str) or not kind.startswith(search):
             unsupported(
-                f"{param}[{index}]",
+                f"tools[{index}]",
                 "Eulen brings its own tools and cannot call yours. Remove this one. Searching "
                 "the web needs no tool: Eulen does it when the question calls for it.",
             )
+    refuse_if_set(body, "mcp_servers", "Eulen brings its own tools. Leave `mcp_servers` out.")
+    choice = body.get("tool_choice")
+    if isinstance(choice, dict):
+        choice = choice.get("type")
+    if choice not in (None, "auto", "none"):
+        unsupported(
+            "tool_choice",
+            "Eulen chooses its own tools, and none can be required. Leave `tool_choice` out, or "
+            "send `auto` or `none`.",
+        )
 
 
 def refuse_if_set(body: Mapping[str, Any], name: str, message: str) -> None:
@@ -291,7 +331,6 @@ def inline(
     *,
     mime: str | None = None,
     filename: str | None = None,
-    image: bool = False,
 ) -> Inline:
     """A file sent as base64, with or without a data URL's prefix.
 
@@ -317,7 +356,7 @@ def inline(
     if not content:
         raise RefusedError("This file is empty.", param=param)
     name = filename or f"file{mimetypes.guess_extension(mime) or ''}"
-    return Inline(filename=name, mime=mime, content=content, param=param, image=image)
+    return Inline(filename=name, mime=mime, content=content, param=param)
 
 
 def remote(param: str) -> NoReturn:
@@ -328,13 +367,11 @@ def remote(param: str) -> NoReturn:
     )
 
 
-def upload(value: object, param: str, *, image: bool = False) -> Upload:
+def upload(value: object, param: str) -> Upload:
     """A file by the id it was given at `POST /files`."""
     if isinstance(value, str):
         try:
-            return Upload(
-                id=uuid.UUID(hex=value.removeprefix(FILE_PREFIX)), param=param, image=image
-            )
+            return Upload(id=uuid.UUID(hex=value.removeprefix(FILE_PREFIX)), param=param)
         except ValueError:
             pass
     raise RefusedError(
@@ -362,7 +399,10 @@ def conversation(turns: Sequence[Turn], param: str) -> Conversation:
 
     Everything the caller says after the last answer is one question: some clients send a message
     per paragraph or per file. Empty turns are dropped, because several clients keep a place for an
-    answer that never came."""
+    answer that never came.
+
+    Held to a length no conversation reaches, since all of it is stored: as many messages as a
+    thread is opened with (`chat.kit_threads`), each as long as one in the app."""
     kept = [turn for turn in turns if turn.text.strip() or turn.files]
     if not kept:
         raise RefusedError(
@@ -373,6 +413,16 @@ def conversation(turns: Sequence[Turn], param: str) -> Conversation:
             "The last message must be from the user. Eulen cannot continue an answer that is "
             "already begun.",
             param=param,
+        )
+    for turn in kept:
+        if len(turn.text) > MAX_MESSAGE_CHARACTERS:
+            _too_long(f"One message holds at most {MAX_MESSAGE_CHARACTERS} characters.", param)
+    if len(kept) > MAX_HISTORY_MESSAGES:
+        _too_long(f"One request holds at most {MAX_HISTORY_MESSAGES} messages.", param)
+    if sum(len(turn.text) for turn in kept) > MAX_HISTORY_CHARACTERS:
+        _too_long(
+            f"The messages of one request hold at most {MAX_HISTORY_CHARACTERS} characters in all.",
+            param,
         )
     split = len(kept)
     while split and kept[split - 1].role is Role.USER:
@@ -386,6 +436,15 @@ def conversation(turns: Sequence[Turn], param: str) -> Conversation:
         question=question,
         history=tuple(kept[:split]),
         files=tuple(file for turn in kept[split:] for file in turn.files),
+    )
+
+
+def _too_long(limit: str, param: str) -> NoReturn:
+    raise RefusedError(
+        f"{limit} Send less, or the longer material as a file.",
+        param=param,
+        code=ErrorCode.CONTEXT_TOO_LARGE.value,
+        status_code=413,
     )
 
 

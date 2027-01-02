@@ -17,7 +17,9 @@ answer's own list of sources (`sources.py`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+import itertools
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Final
 
 from eulen.kit import asks, chat_completions, sse
@@ -48,7 +50,7 @@ _STOP: Final[Mapping[Ending, str]] = {
 
 def read(body: Mapping[str, Any]) -> Ask:
     experience = asks.experience_of(body)
-    asks.no_tools(body.get("tools"), "tools", searches=("web_search_",))
+    asks.no_tools(body, search="web_search_")
     asks.refuse_if_set(
         body, "stop_sequences", "Eulen ends its own answers. Leave `stop_sequences` out."
     )
@@ -61,11 +63,12 @@ def read(body: Mapping[str, Any]) -> Ask:
     asks.refuse_if_set(body, "output_format", "Answers cannot be held to a JSON format.")
     instructions = [_system(body.get("system"))]
     turns: list[Turn] = []
+    documents = itertools.count()
     for index, raw in enumerate(asks.list_of(body.get("messages"), "messages")):
         place = f"messages.{index}"
         message = asks.object_of(raw, place)
         role = message.get("role")
-        text, files = _content(message.get("content"), f"{place}.content")
+        text, files = _content(message.get("content"), f"{place}.content", documents)
         if role == "user":
             turns.append(Turn(Role.USER, text, files))
         elif role == "assistant":
@@ -114,7 +117,12 @@ _PASSED_OVER: Final = frozenset(
 )
 
 
-def _content(raw: object, place: str) -> tuple[str, tuple[asks.File, ...]]:
+def _content(
+    raw: object, place: str, documents: Iterator[int]
+) -> tuple[str, tuple[asks.File, ...]]:
+    """A message's text and files. `documents` numbers every document of the request, in order, as
+    this protocol's citations do: those sent as text in content blocks too, which are not files
+    here, and never an image."""
     if isinstance(raw, str):
         return asks.clean(raw, place), ()
     texts: list[str] = []
@@ -128,13 +136,16 @@ def _content(raw: object, place: str) -> tuple[str, tuple[asks.File, ...]]:
         if kind == "text":
             texts.append(asks.text_of(block, "text", f"{at}.text") or "")
         elif kind in ("image", "document"):
-            found = _file(block, at, image=kind == "image")
+            found = _file(block, at, documents, image=kind == "image")
+            if kind == "document":
+                number = next(documents)
+                found = found if isinstance(found, str) else replace(found, document=number)
             if isinstance(found, str):
                 texts.append(found)
             else:
                 files.append(found)
         elif kind == "search_result":
-            inner, _ = _content(block.get("content"), f"{at}.content")
+            inner, _ = _content(block.get("content"), f"{at}.content", documents)
             about = (asks.text_of(block, name, f"{at}.{name}") for name in ("title", "source"))
             texts.append("\n".join(part for part in (*about, inner) if part))
         elif kind in ("tool_use", "tool_result"):
@@ -148,7 +159,9 @@ def _content(raw: object, place: str) -> tuple[str, tuple[asks.File, ...]]:
     return "\n".join(texts), tuple(files)
 
 
-def _file(block: Mapping[str, Any], at: str, *, image: bool) -> asks.File | str:
+def _file(
+    block: Mapping[str, Any], at: str, documents: Iterator[int], *, image: bool
+) -> asks.File | str:
     """A file, or the words of a document sent as content blocks."""
     source = asks.object_of(block.get("source"), f"{at}.source")
     place = f"{at}.source"
@@ -157,13 +170,13 @@ def _file(block: Mapping[str, Any], at: str, *, image: bool) -> asks.File | str:
     if kind == "url":
         asks.remote(f"{place}.url")
     if kind == "file":
-        return asks.upload(source.get("file_id"), f"{place}.file_id", image=image)
+        return asks.upload(source.get("file_id"), f"{place}.file_id")
     if kind == "base64":
         data = asks.text_of(source, "data", f"{place}.data")
         mime = asks.text_of(source, "media_type", f"{place}.media_type")
         if not data or not mime:
             asks.wrong(place, "an object with `media_type` and `data`")
-        return asks.inline(data, f"{place}.data", mime=mime, filename=title, image=image)
+        return asks.inline(data, f"{place}.data", mime=mime, filename=title)
     if kind == "text" and not image:
         text = asks.text_of(source, "data", f"{place}.data")
         if not text:
@@ -171,7 +184,7 @@ def _file(block: Mapping[str, Any], at: str, *, image: bool) -> asks.File | str:
         name = title if title and title.endswith(".txt") else f"{title or 'document'}.txt"
         return asks.Inline(name, "text/plain", text.encode(), f"{place}.data")
     if kind == "content" and not image:
-        inner, _ = _content(source.get("content"), f"{place}.content")
+        inner, _ = _content(source.get("content"), f"{place}.content", documents)
         return asks.joined([title, inner]) or ""
     asks.wrong(f"{place}.type", "`base64` or `file`" if image else "`base64`, `text` or `file`")
 
@@ -189,7 +202,7 @@ def usage(counted: Usage) -> dict[str, Any]:
 
 
 def citation(source: Source, documents: Mapping[int, int]) -> dict[str, Any] | None:
-    """`documents` gives a file's place among the request's documents, which images are not."""
+    """`documents` is `documents_of` the request's files."""
     if source.file is not None and source.page is not None and source.file in documents:
         return {
             "type": "page_location",
@@ -212,8 +225,8 @@ def citation(source: Source, documents: Mapping[int, int]) -> dict[str, Any] | N
 
 
 def documents_of(files: Sequence[asks.File]) -> dict[int, int]:
-    places = [place for place, file in enumerate(files) if not file.image]
-    return {place: index for index, place in enumerate(places)}
+    """Each file's place among the request's documents, by its place among its files."""
+    return {place: file.document for place, file in enumerate(files) if file.document is not None}
 
 
 def _citations(passage: Passage, documents: Mapping[int, int]) -> list[dict[str, Any]]:
@@ -304,12 +317,11 @@ async def stream(
             "content": [],
             "stop_reason": None,
             "stop_sequence": None,
-            "usage": usage(Usage(sent=meter.usage.sent)),
+            "usage": usage(Usage(sent=meter.sent)),
         },
     )
     answered = False
     async for found in events:
-        meter.take(found)
         match found:
             case Quiet():
                 yield event("ping")

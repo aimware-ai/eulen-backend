@@ -19,7 +19,7 @@ from eulen.chat.attachments import Attachment
 from eulen.chat.models import Generation, GenerationStatus, Message
 from eulen.kit.models import KitRequest, KitRequestStatus
 from tests.eulen.chat.conftest import InlineQueue
-from tests.eulen.kit.conftest import Kit
+from tests.eulen.kit.conftest import Caller, Kit
 from tests.eulen.kit.test_answers import (
     QUESTIONS,
     WORDS,
@@ -291,52 +291,15 @@ class TestLeaving:
     @pytest.mark.parametrize("stream", [True, False])
     async def test_stops_the_answer(self, kit: Kit, stream: bool) -> None:
         kit.model.gate = asyncio.Event()
-        body = json.dumps(
-            {
-                "model": "eulen",
-                "stream": stream,
-                "messages": [{"role": "user", "content": QUESTION}],
-            }
-        ).encode()
-        left = asyncio.Event()
-        received = [{"type": "http.request", "body": body, "more_body": False}]
-
-        async def receive() -> dict[str, Any]:
-            if received:
-                return received.pop()
-            await left.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(_message: Any) -> None:
-            if left.is_set():
-                raise OSError("the client has gone")
-
-        scope: dict[str, Any] = {
-            "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": "/kit/v1/chat/completions",
-            "raw_path": b"/kit/v1/chat/completions",
-            "query_string": b"",
-            "root_path": "",
-            "headers": [
-                (b"authorization", f"Bearer {kit.secret}".encode()),
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode()),
-            ],
-            "client": ("testclient", 1),
-            "server": ("kit", 80),
-        }
-        served = asyncio.create_task(kit.app(scope, receive, send))
+        asked = {"role": "user", "content": QUESTION}
+        body = {"model": "eulen", "stream": stream, "messages": [asked]}
+        caller = Caller(kit, "/kit/v1/chat/completions", body)
         await _running(kit)
-        left.set()
-        await asyncio.wait({served}, timeout=20)
-        assert served.done()
+        await caller.leave()
         await InlineQueue.settle()
         [row] = await _rows(kit)
         assert row.status == KitRequestStatus.CANCELLED
+        assert row.message_id is not None, "what was written can still be read"
         async with kit.runtime.database.session() as session:
             statuses = set(await session.scalars(select(Generation.status)))
         assert statuses == {GenerationStatus.CANCELLED}
@@ -365,7 +328,7 @@ class TestFiles:
         assert (await kit.openai.files.retrieve(uploaded.id)).status == "processed"
         async with kit.runtime.database.session() as session:
             row = (await session.scalars(select(Attachment))).one()
-        assert row.from_kit is True
+        assert row.kit_key_id == kit.key_id
 
     async def test_the_other_protocols_file_and_document(self, kit: Kit) -> None:
         uploaded = await kit.http.post(

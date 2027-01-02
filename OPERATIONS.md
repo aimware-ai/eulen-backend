@@ -1818,12 +1818,19 @@ ran it and why** — that is a control, not bookkeeping, so state a real reason.
 of 0121 runs on all of them. **To stop it at once**, set it to `false` on `api` and restart it: every
 key answers `404`, `/v1/kit` too, and work already started runs to its end. No key is lost.
 
+**When a key is revoked in the app**, what it has running stops, charged for what was done, its
+files are deleted, and nothing of it that was still queued begins. If a step fails, the app shows an
+error and the key is revoked all the same: revoking it again finishes what is left. Work asked for
+before a key expired or was paused does not begin either, and what was already running may finish.
+
 **Limits.** `KIT_RATE_LIMIT_PER_KEY_PER_MINUTE` (60) and `KIT_RATE_LIMIT_PER_ACCOUNT_PER_MINUTE`
 (120), apart from the app's own. What a key may spend is its owner's plan.
 
 **A leaked key.** Its owner revokes it in the app, and it stops at the next request. If they cannot,
 find it by its last four characters, which is all Eulen keeps of it, and revoke it for them:
 `UPDATE kit_keys SET revoked_at = now() WHERE user_id = '…' AND last_four = '…';`
+That stops its next request and what is queued. What it has running goes on to its end, and its
+files stay until the owner revokes the key in the app.
 
 **A report about a request** carries the reference its response gave. It is in `kit_requests`, with
 the key, the experience, the error code and the work it caused, and never what was asked:
@@ -3692,11 +3699,12 @@ deployment must be the first release's commit.
 
 1. **0121, with no code.** The tables `kit_keys` and `kit_requests`, and the columns
    `threads.kit_key_id`, `threads.kit_knows_me`, `turn_requests.instructions`,
-   `turn_requests.reasoning_level` and `attachments.from_kit`. That release neither reads nor writes
-   them.
+   `turn_requests.reasoning_level` and `attachments.kit_key_id`. That release neither reads nor
+   writes them.
    - *The locks.* `ACCESS EXCLUSIVE` on `threads`, `turn_requests` and `attachments`, until the
-     migration commits. No row is rewritten; `threads` is read twice, to validate an empty foreign
-     key and to build an empty partial index. The foreign keys of the two new tables also hold
+     migration commits. No row is rewritten; `threads` and `attachments` are read, to validate empty
+     foreign keys and to build empty partial indexes, and the unique index over an account's files
+     (`uq_attachments_owner_user_id_sha256`) is built again. The foreign keys of the two new tables also hold
      back writes to `users`, `messages`, `deep_research_runs` and `council_sessions`, which
      nothing reads through. Each lock is waited for five seconds at most; not getting one fails the
      deploy, which changes nothing and is run again.
@@ -3708,6 +3716,11 @@ deployment must be the first release's commit.
    - *Going back afterwards.* The version before shows a Kit conversation as an ordinary one. Turn
      the Kit off and delete nothing; before reverting, archive those conversations:
      `UPDATE threads SET archived_at = now() WHERE kit_key_id IS NOT NULL AND archived_at IS NULL;`
+     It also finds a file a key brought as one of the account's, under the name the key gave it.
+   - *An account erased by that version* leaves its keys and the requests that had no conversation.
+     They hold no content. Once the Kit's version is back, erase the account again, which takes
+     them; or delete them by hand:
+     `DELETE FROM kit_requests WHERE user_id = '…'; DELETE FROM kit_keys WHERE user_id = '…';`
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

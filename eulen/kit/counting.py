@@ -39,9 +39,12 @@ class Meter:
     The pieces are kept and counted once at the end, as one text: counted one by one, each piece
     would round up and a long answer would seem longer than it is."""
 
-    def __init__(self, sent: int, *, thought: bool = True) -> None:
+    def __init__(self, sent: int, *, thought: bool = True, told: Usage | None = None) -> None:
+        """`thought` is whether the caller is shown the reasoning. `told` is what an earlier caller
+        was already told of this same answer, which is then what this one is told too."""
         self._sent = sent
         self._counts_thought = thought
+        self._told = told
         self._answer: list[str] = []
         self._thought: list[str] = []
 
@@ -52,7 +55,13 @@ class Meter:
             self._thought.append(event.text)
 
     @property
+    def sent(self) -> int:
+        return self._sent
+
+    @property
     def usage(self) -> Usage:
+        if self._told is not None:
+            return self._told
         return Usage(
             sent=self._sent,
             answer=count_text("".join(self._answer)),

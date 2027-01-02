@@ -117,13 +117,31 @@ MESSAGES: Final[Mapping[str, str]] = {
         "This API key is missing or not valid. Send it as `Authorization: Bearer <key>` or "
         "`x-api-key: <key>`, and check that its owner has not ended it."
     ),
+    ErrorCode.KIT_KEY_EXPIRED.value: (
+        "This API key has reached its end date. Its owner can give it a later one, or make a new "
+        "key, in Eulen."
+    ),
+    ErrorCode.KIT_KEY_PAUSED.value: (
+        "This API key is paused, because its owner's plan does not include the Eulen Kit now. It "
+        "works again by itself on a plan that does."
+    ),
+    **dict.fromkeys(
+        (
+            ErrorCode.ACCOUNT_RESTRICTED.value,
+            ErrorCode.ACCOUNT_SUSPENDED.value,
+            ErrorCode.ACCOUNT_CLOSED.value,
+            ErrorCode.ACCOUNT_DELETED.value,
+        ),
+        "The key owner's account cannot use Eulen now. The owner can see why in Eulen.",
+    ),
     ErrorCode.EMAIL_UNVERIFIED.value: (
         "The key owner's email is not verified yet. Verify it from the link in the inbox, then "
         "try again."
     ),
-    ErrorCode.CONSENT_REQUIRED.value: (
+    **dict.fromkeys(
+        (ErrorCode.CONSENT_REQUIRED.value, ErrorCode.CONSENT_VERSION_OUTDATED.value),
         "The key owner has not accepted the current Terms and Privacy Policy. Open Eulen, accept "
-        "them, then try again."
+        "them, then try again.",
     ),
     ErrorCode.NOT_ENTITLED.value: (
         "The key owner's plan does not include this. `GET /kit/v1/models` lists what it does "
@@ -137,7 +155,8 @@ MESSAGES: Final[Mapping[str, str]] = {
     ErrorCode.EMPTY_RESPONSE.value: _UNAVAILABLE,
     ErrorCode.NOT_FOUND.value: "There is nothing here. Check the path and the id.",
     ErrorCode.CONTEXT_TOO_LARGE.value: (
-        "The last message is too long to answer, even on its own. Send less text in it."
+        "The conversation is too long to answer. Send less text: a shorter last message, or fewer "
+        "messages before it."
     ),
     ErrorCode.SCOPE_UNAVAILABLE.value: (
         "One of the files cannot be used with this key. Upload it again and use the new id."
@@ -152,6 +171,10 @@ MESSAGES: Final[Mapping[str, str]] = {
         "This kind of file cannot be read. Send a document, an image or a recording."
     ),
     ErrorCode.ATTACHMENT_TOO_LARGE.value: "This file is larger than the limit for its kind.",
+    ErrorCode.STORAGE_FULL.value: (
+        "The key owner's storage is full. Delete files this key no longer needs with "
+        "`DELETE /kit/v1/files/{id}`, or make room in Eulen."
+    ),
     ErrorCode.DEEP_RESEARCH_ALLOWANCE_EXHAUSTED.value: (
         "The key owner's Deep Research allowance is used up for now. It comes back on a rolling "
         "basis, and the other models are unaffected."
@@ -161,9 +184,10 @@ MESSAGES: Final[Mapping[str, str]] = {
 }
 """The Kit's own words for a code, in place of the app's.
 
-The app's copy speaks to a person looking at Eulen ("You're signed out", "the upload panel"); a
-developer reading a log needs what to change in the request. A code not listed keeps the app's own
-sentence, already in the key owner's language."""
+The app's copy speaks to a person looking at Eulen ("You're signed out", "the upload panel"), in
+the language they chose there; a developer reading a log needs what to change in the request, and
+the language its owner reads Eulen in is not the caller's to learn. So the app's sentence is never
+passed on: a code not listed here gets a neutral one (`_unlisted`)."""
 
 PARAMS: Final[Mapping[str, str]] = {
     ErrorCode.UNKNOWN_SKILL.value: "eulen.skills",
@@ -190,6 +214,9 @@ STREAM_STATUS: Final[Mapping[str, int]] = {
     ErrorCode.SCOPE_UNAVAILABLE.value: status.HTTP_400_BAD_REQUEST,
     ErrorCode.QUEUE_FULL.value: status.HTTP_409_CONFLICT,
     ErrorCode.NOT_FOUND.value: status.HTTP_404_NOT_FOUND,
+    ErrorCode.KIT_KEY_INVALID.value: status.HTTP_401_UNAUTHORIZED,
+    ErrorCode.KIT_KEY_EXPIRED.value: status.HTTP_401_UNAUTHORIZED,
+    ErrorCode.KIT_KEY_PAUSED.value: status.HTTP_403_FORBIDDEN,
 }
 """The status a code an answer ended with would have had, had it been known before the answer
 began. Anything else is a failure of Eulen's own, `503`."""
@@ -213,16 +240,29 @@ def _seconds_until(instant: object) -> int | None:
     return max(1, math.ceil((at - datetime.now(UTC)).total_seconds()))
 
 
+def _unlisted(status_code: int) -> str:
+    if status_code >= 500:
+        return MESSAGES[INTERNAL]
+    return (
+        "Eulen cannot do this as it was asked. Change the request, and quote the request id if you "
+        "need help with it."
+    )
+
+
 def fault(
     code: str,
     *,
     status_code: int | None = None,
-    message: str | None = None,
     details: Mapping[str, Any] | None = None,
     retry_after: int | None = None,
 ) -> Fault:
     """The failure Eulen's own `code` stands for, in the Kit's words."""
     facts = details or {}
+    known = (
+        _plain(status_code)
+        if status_code is not None
+        else STREAM_STATUS.get(code, status.HTTP_503_SERVICE_UNAVAILABLE)
+    )
     reset = facts.get("reset_at")
     if code in (ErrorCode.WINDOW_EXHAUSTED.value, ErrorCode.COST_CEILING_REACHED.value):
         said = _ALLOWANCE if code == ErrorCode.WINDOW_EXHAUSTED.value else _CEILING
@@ -233,14 +273,10 @@ def fault(
     elif code == ErrorCode.UNKNOWN_SKILL.value and facts.get("skills"):
         names = ", ".join(str(name) for name in facts["skills"])
         said = f"{MESSAGES[code]} Unknown: {names}."
-    elif code == ErrorCode.INVALID_SCOPE.value and isinstance(facts.get("reason"), str):
-        said = facts["reason"]
     else:
-        said = MESSAGES.get(code) or message or MESSAGES[INTERNAL]
+        said = MESSAGES.get(code) or _unlisted(known)
     return Fault(
-        status=_plain(status_code)
-        if status_code is not None
-        else STREAM_STATUS.get(code, status.HTTP_503_SERVICE_UNAVAILABLE),
+        status=known,
         code=_CODES.get(code, code),
         message=said,
         param=PARAMS.get(code),
@@ -322,13 +358,11 @@ def _read(status_code: int, raw: bytes, sent: Headers) -> Fault:
         answer = None
     if isinstance(answer, dict) and isinstance(error := answer.get("error"), dict):
         code = error.get("code")
-        message = error.get("message")
         details = error.get("details")
         if isinstance(code, str):
             return fault(
                 code,
                 status_code=status_code,
-                message=message if isinstance(message, str) else None,
                 details=details if isinstance(details, dict) else None,
                 retry_after=retry_after,
             )

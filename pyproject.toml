@@ -1715,6 +1715,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.accounts.credits",
     "eulen.chat.** -> eulen.accounts.credits",
     "eulen.inference.** -> eulen.accounts.credits",
+    "eulen.kit.** -> eulen.accounts.credits",
     "eulen.knowledge.** -> eulen.accounts.credits",
     "eulen.memory.** -> eulen.accounts.credits",
     "eulen.retention.** -> eulen.accounts.credits",
@@ -1840,6 +1841,7 @@ ignore_imports = [
     "eulen.agent.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.storage",
+    "eulen.kit.** -> eulen.accounts.storage",
     "eulen.knowledge.** -> eulen.accounts.storage",
     "eulen.workspace.** -> eulen.accounts.storage",
     # §32.160: whether web search is on for a person, and the consent that answers it by default.
@@ -2035,10 +2037,12 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.ingestion.runtime",
     "eulen.workspace.** -> eulen.knowledge.ingestion.runtime",
     "eulen.chat.** -> eulen.knowledge.ingestion.staging",
+    "eulen.kit.** -> eulen.knowledge.ingestion.staging",
     "eulen.workspace.** -> eulen.knowledge.ingestion.staging",
     "eulen.chat.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.lifecycle",
+    "eulen.kit.** -> eulen.knowledge.lifecycle",
     "eulen.analytics.account_erasure -> eulen.knowledge.lifecycle",
     "eulen.analytics.** -> eulen.knowledge.models",
     "eulen.chat.** -> eulen.knowledge.lexical",
@@ -2143,6 +2147,7 @@ ignore_imports = [
     "eulen.retention.** -> eulen.chat.models",
     "eulen.workspace.** -> eulen.chat.models",
     "eulen.agent.** -> eulen.chat.schemas",
+    "eulen.kit.** -> eulen.chat.schemas",
     "eulen.agent.** -> eulen.chat.service",
     # A notification's `thread_id`: whether the caller may open the message a task's result
     # names is the thread's read rule, which `chat` owns (`service.openable_threads`).

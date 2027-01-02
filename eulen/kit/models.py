@@ -5,12 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Final
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     ForeignKeyConstraint,
     Index,
+    Integer,
+    LargeBinary,
     Text,
     UniqueConstraint,
     text,
@@ -37,9 +40,19 @@ class KitRequestStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
-    """RefusedError or broken: `error_code` says which."""
+    """Refused or broken: `error_code` says which."""
 
     CANCELLED = "cancelled"
+
+
+_POINTERS: Final = (
+    "previous_request_id",
+    "thread_id",
+    "message_id",
+    "turn_request_id",
+    "deep_research_run_id",
+    "council_session_id",
+)
 
 
 class KitRequest(Base, UserScopedMixin):
@@ -58,27 +71,37 @@ class KitRequest(Base, UserScopedMixin):
             ["previous_request_id"],
             ["kit_requests.id"],
             name="fk_kit_requests_previous_request_id_kit_requests",
+            ondelete="SET NULL",
         ),
         ForeignKeyConstraint(
-            ["thread_id"], ["threads.id"], name="fk_kit_requests_thread_id_threads"
+            ["thread_id"],
+            ["threads.id"],
+            name="fk_kit_requests_thread_id_threads",
+            ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["message_id"], ["messages.id"], name="fk_kit_requests_message_id_messages"
+            ["message_id"],
+            ["messages.id"],
+            name="fk_kit_requests_message_id_messages",
+            ondelete="SET NULL",
         ),
         ForeignKeyConstraint(
             ["turn_request_id"],
             ["turn_requests.id"],
             name="fk_kit_requests_turn_request_id_turn_requests",
+            ondelete="SET NULL",
         ),
         ForeignKeyConstraint(
             ["deep_research_run_id"],
             ["deep_research_runs.id"],
             name="fk_kit_requests_deep_research_run_id_deep_research_runs",
+            ondelete="SET NULL",
         ),
         ForeignKeyConstraint(
             ["council_session_id"],
             ["council_sessions.id"],
             name="fk_kit_requests_council_session_id_council_sessions",
+            ondelete="SET NULL",
         ),
         UniqueConstraint(
             "kit_key_id", "idempotency_key", name="uq_kit_requests_kit_key_id_idempotency_key"
@@ -89,6 +112,15 @@ class KitRequest(Base, UserScopedMixin):
         ),
         # The usage page's one read: an account's requests of the last days, newest first.
         Index("ix_kit_requests_user_id_created_at", "user_id", "created_at"),
+        # What deleting each of these has to look for (migration 0121).
+        *(
+            Index(
+                f"ix_kit_requests_{pointer}",
+                pointer,
+                postgresql_where=text(f"{pointer} IS NOT NULL"),
+            )
+            for pointer in _POINTERS
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -101,7 +133,7 @@ class KitRequest(Base, UserScopedMixin):
         Text, server_default=text("'running'"), default=KitRequestStatus.RUNNING, nullable=False
     )
     """A `KitRequestStatus`, as last written. A request whose work outlives the connection that
-    asked for it is read through `requests.settled`, which asks the work itself."""
+    asked for it is read through `requests.settle`, which asks the work itself."""
 
     error_code: Mapped[str | None] = mapped_column(Text, default=None)
     """The refusal's or failure's `ErrorCode`. Never a message."""
@@ -114,6 +146,15 @@ class KitRequest(Base, UserScopedMixin):
     )
 
     idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """What the caller called the request, so that sending it again is the same request. Held only
+    while it runs or once it has succeeded: one that came to nothing gives its key up, and the
+    resend is a request of its own."""
+
+    request_seal: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    """What was asked, sealed with the Kit key's secret (`kit_keys.KitPrincipal.seal`), which is
+    stored nowhere: it tells a resend from another request under the same `idempotency_key`, and
+    gives whoever holds the table nothing to try a guessed question against."""
+
     previous_request_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
 
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -127,6 +168,16 @@ class KitRequest(Base, UserScopedMixin):
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The metered action, for a piece of work with no row of its own (a draft, a card set). The
     others' is read from the work (`requests.usage`)."""
+
+    sent_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+    answer_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+    thought_tokens: Mapped[int | None] = mapped_column(Integer, default=None)
+    """What the caller was told it used (`counting.Usage`), so that reading the answer again says
+    the same. The last two are null where nobody was there to be told."""
+
+    cut_at: Mapped[int | None] = mapped_column(Integer, default=None)
+    """How many characters of the answer the caller was given, where the length it asked for ended
+    it sooner than the answer did."""
 
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 

@@ -630,6 +630,7 @@ async def start(
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
     skills: Sequence[Skill] = (),
+    material: str | None = None,
     instructions: str | None = None,
     level: str | None = None,
     idempotency_key: str | None = None,
@@ -648,10 +649,10 @@ async def start(
     choice, already checked (§15.6): they shape the report the run writes and nothing the run
     searches for, and the plan and the research may add to them, never replace them.
 
-    `instructions` and `level` are what a caller of the Eulen Kit asked of this one answer
-    (§16.7): its own instructions, which travel in the context, and a reasoning level in place of
-    the student's. In a Kit thread whose key may not know its owner, `user` is read as a stranger
-    (`kit_threads.reader_of`) for everything but the charge.
+    `material`, `instructions` and `level` are what a caller of the Eulen Kit sent for this one
+    answer (§16.7): the words of its files and its own instructions, which travel in the context,
+    and a reasoning level in place of the student's. In a Kit thread whose key may not know its
+    owner, `user` is read as a stranger (`kit_threads.reader_of`) for everything but the charge.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
@@ -711,6 +712,7 @@ async def start(
         thread_id,
         user=user,
         limit=settings.agent_context_max_messages,
+        material=material,
         instructions=instructions,
     )
     dial = client.levels.resolve(level or user.reasoning_default)
@@ -876,7 +878,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
     Under the row lock, in one transaction: a finished run is left alone (§24.3's at-least-once
     delivery); a run another executor is working is left to it; a run whose action was closed by
     someone else is failed rather than run unpaid; a run whose student cancelled while nobody
-    was executing it, or was shut out by an operator (§5.8), is closed as cancelled; and
+    was executing it, or was shut out by an operator (§5.8), or whose Eulen Kit key may no longer
+    have it done (`kit_threads.refused`), is closed as cancelled; and
     anything else is given to this executor, with the state it needs read back — the
     action from the ledger (only the ledger records whether purchased credits pay for it, and
     the charge has to be taken from them there) and its checkpoint.
@@ -899,6 +902,9 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         checkpoint: RunCheckpoint | None
         thread = await session.get_one(Thread, run.thread_id)
         in_app = thread.kit_key_id is None
+        refused = await kit_threads.refused(
+            session, thread, subscription, started=run.status is DeepResearchStatus.RUNNING
+        )
         try:
             checkpoint = RunCheckpoint.from_json(run.checkpoint)
         except UnsupportedCheckpointError:
@@ -937,7 +943,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                     payload=report,
                 )
             ended = ("failed", run.thread_id, run.user_id, notice)
-        elif run.cancel_requested_at is not None or user.is_shut_out:
+        elif run.cancel_requested_at is not None or user.is_shut_out or refused is not None:
             await _close_cancelled(collaborators.credits, session, run, subscription, at=now)
             ended = ("cancelled", run.thread_id, run.user_id, None)
         else:

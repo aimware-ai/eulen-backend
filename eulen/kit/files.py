@@ -4,41 +4,64 @@
 them straight to storage. So the upload passes through this process, and its size is bounded by
 `MAX_UPLOAD_BYTES` rather than by the app's larger bound for recordings. Everything after that is
 the attachment's: the types accepted, the storage allowance, what reading it costs, and one row for
-the same bytes however often they are sent. That last is what lets a client that resends its whole
-conversation, images included, pay for reading each of them once.
+the same bytes however often a key sends them. That last is what lets a client that resends its
+whole conversation, images included, pay for reading each of them once.
+
+**A file belongs to the key that brought it** (`Attachment.kit_key_id`). Whoever holds a key may not
+be its owner, so a key reads, names and deletes its own files and no others: not the ones its owner
+has in the app, and not another key's. A key that is ended gives its files up (`free`).
 
 **The form is split here rather than by a library.** The protocols' clients send one small form
-with one file in it, and the image has no form parser to lend.
+with one file in it, and the image has no form parser to lend. So the form is held to that shape:
+few parts, short headers, and nothing searched beyond them but for the boundary.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import mimetypes
+import re
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from email.message import Message
-from email.parser import BytesHeaderParser
+from email.parser import HeaderParser
+from email.utils import collapse_rfc2231_value
 from typing import Any, Final
 
 from fastapi import Request, status
 from pydantic import ValidationError
+from sqlalchemy import ColumnElement, delete, select
 
-from eulen.accounts.dependencies import Principal
+from eulen.accounts import errors
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.kit_keys import KitKey, KitPrincipal
+from eulen.accounts.storage import still_named
 from eulen.chat import attachment_context
 from eulen.chat.attachment_router import AttachmentRequest, AttachmentResponse, open_upload
-from eulen.chat.attachments import Attachment, IngestStatus
+from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.runtime import runtime_of
 from eulen.data.objects import StoragePrefix
+from eulen.kit import asks
 from eulen.kit.asks import File, Inline, Upload, file_id
 from eulen.kit.envelopes import RefusedError
+from eulen.knowledge import lifecycle
 from eulen.knowledge.ingestion.registry import DOCUMENT_MAX_BYTES
+from eulen.knowledge.ingestion.staging import staged_key
+from eulen.knowledge.models import CorpusDocument
+
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES: Final = DOCUMENT_MAX_BYTES
 """The largest file this surface takes. The whole of it is held in memory while it is hashed."""
+
+NO_FILE: Final = (
+    "There is no file with this id. Use the `id` that `POST /kit/v1/files` returned to this key."
+)
 
 GENERIC: Final = frozenset({"application/octet-stream", ""})
 """Types that say nothing, which a client sends when it did not look."""
@@ -91,70 +114,115 @@ class Form:
     purpose: str
 
 
-def _disposition(head: bytes) -> Message:
-    return BytesHeaderParser().parsebytes(head)
+MAX_PARTS: Final = 10
+"""More than any of the protocols' forms has fields."""
+
+MAX_PART_HEAD_BYTES: Final = 8 * 1024
+_BOUNDARY: Final = re.compile(r"[0-9A-Za-z'()+_,\-./:=? ]{1,70}", re.ASCII)
+"""What a boundary may be made of (RFC 2046)."""
+
+MAX_RECEIVING: Final = 4
+"""How many uploads one key may be sending at once: each is held whole while it arrives."""
+
+_receiving: Counter[uuid.UUID] = Counter()
+"""Uploads arriving now at this process, by key."""
 
 
-def _parts(raw: bytes, boundary: bytes) -> list[tuple[Message, bytes]]:
-    """Each part's headers and its bytes, exactly as sent."""
+def _parts(raw: bytes, boundary: bytes) -> list[tuple[Message, slice]]:
+    """Each part's headers, and where in `raw` its content lies."""
     marker = b"--" + boundary
-    found: list[tuple[Message, bytes]] = []
+    found: list[tuple[Message, slice]] = []
     start = raw.find(marker)
     while start != -1:
         start += len(marker)
         if raw.startswith(b"--", start):
             break
-        end = raw.find(b"\r\n" + marker, start)
-        head, blank, content = raw[start + 2 : end if end != -1 else None].partition(b"\r\n\r\n")
-        if end == -1 or not blank:
+        if len(found) == MAX_PARTS:
+            raise RefusedError(f"The upload form has more than {MAX_PARTS} fields.")
+        head = raw.find(b"\r\n\r\n", start, start + MAX_PART_HEAD_BYTES)
+        end = raw.find(b"\r\n" + marker, head + 4) if head != -1 else -1
+        if end == -1:
             raise RefusedError("The upload form is cut off or not well formed.")
-        found.append((_disposition(head), content))
+        found.append(
+            (
+                HeaderParser().parsestr(raw[start + 2 : head].decode("utf-8", "replace")),
+                slice(head + 4, end),
+            )
+        )
         start = end + 2
     return found
 
 
-async def read_form(request: Request) -> Form:
-    """The `file` and `purpose` of an upload form."""
+def _filename(head: Message) -> str:
+    """The name a part's file was sent under: the one that says its own encoding, where there are
+    two. Clients write a quotation mark in it either way: after a backslash, or as browsers do."""
+    names: list[Any] = [
+        value
+        for field, value in head.get_params([], "content-disposition")
+        if field == "filename" and value
+    ]
+    encoded = [value for value in names if isinstance(value, tuple)]
+    sent = collapse_rfc2231_value((encoded or names or ["file"])[0])
+    return asks.clean(sent.replace("%22", '"'), "file")
+
+
+def _form(raw: bytes, boundary: bytes) -> Form:
+    purpose = "user_data"
+    sent: tuple[Message, slice] | None = None
+    for head, place in _parts(raw, boundary):
+        name = head.get_param("name", header="content-disposition")
+        if name == "purpose":
+            purpose = asks.clean(raw[place][:64].decode("utf-8", "replace"), "purpose")
+        elif name == "file":
+            sent = head, place
+    if sent is None:
+        raise RefusedError("The form has no field called `file`.", param="file")
+    head, place = sent
+    if place.start == place.stop:
+        raise RefusedError("This file is empty.", param="file")
+    filename = _filename(head)
+    mime = head.get_content_type() if "content-type" in head else ""
+    if mime in GENERIC:
+        mime = mimetypes.guess_type(filename)[0] or mime
+    return Form(filename=filename, mime=mime, content=raw[place], purpose=purpose)
+
+
+async def read_form(request: Request, kit: KitPrincipal) -> Form:
+    """The `file` and `purpose` of an upload form, received and split apart from everything else
+    this process is doing."""
     declared = Message()
     declared["content-type"] = request.headers.get("content-type", "")
     boundary = declared.get_param("boundary")
-    if declared.get_content_type() != "multipart/form-data" or not isinstance(boundary, str):
+    if (
+        declared.get_content_type() != "multipart/form-data"
+        or not isinstance(boundary, str)
+        or _BOUNDARY.fullmatch(boundary) is None
+    ):
         raise RefusedError(
             "Send the file as `multipart/form-data`, in a field called `file`.", param="file"
         )
-    purpose = "user_data"
-    sent: tuple[str, str, bytes] | None = None
-    for head, content in _parts(await request.body(), boundary.encode("latin-1")):
-        name = head.get_param("name", header="content-disposition")
-        if name == "purpose":
-            purpose = content.decode("utf-8", "replace")[:64]
-        elif name == "file":
-            sent = (head.get_filename() or "file", head.get_content_type(), content)
-            if head.get("content-type") is None:
-                sent = (sent[0], "", content)
-    if sent is None:
-        raise RefusedError("The form has no field called `file`.", param="file")
-    filename, mime, content = sent
-    if not content:
-        raise RefusedError("This file is empty.", param="file")
-    if mime in GENERIC:
-        mime = mimetypes.guess_type(filename)[0] or mime
-    return Form(filename=filename, mime=mime, content=content, purpose=purpose)
+    if _receiving[kit.key.id] >= MAX_RECEIVING:
+        raise RefusedError(
+            f"This key is already sending {MAX_RECEIVING} files. Wait for one of them to finish.",
+            code="too_many_uploads",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    _receiving[kit.key.id] += 1
+    try:
+        return await asyncio.to_thread(_form, await request.body(), boundary.encode())
+    finally:
+        _receiving[kit.key.id] -= 1
+        if not _receiving[kit.key.id]:
+            del _receiving[kit.key.id]
 
 
 # ------------------------------------------------------------------------- storing ---
 
 
 async def store(
-    request: Request,
-    principal: Principal,
-    *,
-    filename: str,
-    mime: str,
-    content: bytes,
-    param: str,
+    request: Request, kit: KitPrincipal, *, filename: str, mime: str, content: bytes, param: str
 ) -> AttachmentResponse:
-    """Keep one file for `principal` and start reading it, as the app does on an upload."""
+    """Keep one file for the key and start reading it, as the app does on an upload."""
     if len(content) > MAX_UPLOAD_BYTES:
         raise RefusedError(
             f"This file is larger than {MAX_UPLOAD_BYTES} bytes, the most this takes.",
@@ -162,14 +230,20 @@ async def store(
             code=ErrorCode.ATTACHMENT_TOO_LARGE.value,
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
         )
-    digest = hashlib.sha256(content).hexdigest()
+    digest = (await asyncio.to_thread(hashlib.sha256, content)).hexdigest()
     try:
         wanted = AttachmentRequest(filename=filename, mime=mime, bytes=len(content), sha256=digest)
     except ValidationError:
         raise RefusedError(
             "This filename cannot be used. Send a shorter one.", param=param
         ) from None
-    opened = await open_upload(request, principal, wanted, from_kit=True)
+    opened = await open_upload(request, kit.principal, wanted, kit_key_id=kit.key.id)
+    async with runtime_of(request).database.session() as session:
+        key = await session.get_one(KitKey, kit.key.id)
+    if key.revoked_at is not None:
+        # Ended while this arrived, and its files given up before this one was there (`free`).
+        await _erase(request, key.id, Attachment.id == opened.id)
+        raise errors.kit_key_invalid()
     if opened.upload is not None:
         await runtime_of(request).storage.put(
             StoragePrefix.ATTACHMENT, content, content_type=opened.mime
@@ -177,10 +251,14 @@ async def store(
     return opened
 
 
-async def read(request: Request, principal: Principal, identifier: uuid.UUID) -> Stored | None:
+async def read(request: Request, kit: KitPrincipal, identifier: uuid.UUID) -> Stored | None:
     async with runtime_of(request).database.session() as session:
-        row = await session.get(Attachment, identifier)
-        if row is None or row.owner_user_id != principal.user_id:
+        row = await session.scalar(
+            select(Attachment).where(
+                Attachment.id == identifier, Attachment.kit_key_id == kit.key.id
+            )
+        )
+        if row is None:
             return None
         return Stored(
             id=row.id,
@@ -193,32 +271,89 @@ async def read(request: Request, principal: Principal, identifier: uuid.UUID) ->
 
 
 async def taken(
-    request: Request, principal: Principal, files: Sequence[File]
+    request: Request, kit: KitPrincipal, files: Sequence[File]
 ) -> dict[File, uuid.UUID]:
-    """Every file of a request as an attachment of the key owner's, stored where it was sent
-    inline. A file another account owns is as absent as one that never existed (§21.2)."""
-    uploaded = [file for file in files if isinstance(file, Upload)]
-    if uploaded:
+    """Every file of a request as an attachment of the key's, stored where it was sent inline. One
+    the key did not bring is as absent as one that never existed (§21.2)."""
+    found: dict[File, uuid.UUID] = {file: file.id for file in files if isinstance(file, Upload)}
+    if found:
         async with runtime_of(request).database.session() as session:
-            for file in uploaded:
-                if not await attachment_context.owned(session, principal.user_id, (file.id,)):
-                    raise RefusedError(
-                        "There is no file with this id. Use the `id` that `POST /kit/v1/files` "
-                        "returned.",
-                        param=file.param,
+            own = set(
+                await session.scalars(
+                    select(Attachment.id).where(
+                        Attachment.id.in_(found.values()), Attachment.kit_key_id == kit.key.id
                     )
-    found: dict[File, uuid.UUID] = {file: file.id for file in uploaded}
+                )
+            )
+        for file, identifier in found.items():
+            if identifier not in own:
+                raise RefusedError(NO_FILE, param=file.param)
     for sent in files:
         if isinstance(sent, Inline):
             kept = await store(
                 request,
-                principal,
+                kit,
                 filename=sent.filename,
                 mime=sent.mime,
                 content=sent.content,
                 param=sent.param,
             )
             found[sent] = kept.id
+    return found
+
+
+# ------------------------------------------------------------------------ giving up ---
+
+
+async def remove(request: Request, kit: KitPrincipal, identifier: uuid.UUID) -> bool:
+    """Delete one of the key's files for good, and whether there was one."""
+    return bool(await _erase(request, kit.key.id, Attachment.id == identifier))
+
+
+async def free(request: Request, key_id: uuid.UUID) -> None:
+    """Delete every file of a key that was ended: nothing can name them again, and they would
+    count against its owner's storage for as long as the account lasts."""
+    await _erase(request, key_id)
+
+
+async def _erase(
+    request: Request, key_id: uuid.UUID, *which: ColumnElement[bool]
+) -> Sequence[uuid.UUID]:
+    """Delete files of one key: what was read from them, their place in the messages they were
+    sent with, and the bytes no other upload names (`workspace.library.erase_item`, whose steps
+    these are). An answer that quoted one keeps its words. Each is a transaction of its own, so
+    one that fails leaves the others deleted, and deleting again finds it."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = (
+            await session.scalars(
+                select(Attachment.id).where(Attachment.kit_key_id == key_id, *which)
+            )
+        ).all()
+    for identifier in found:
+        async with runtime.database.session() as session:
+            row = await session.get(Attachment, identifier, with_for_update=True)
+            if row is None:
+                continue
+            orphaned = [*await lifecycle.forget_pages(session, identifier), staged_key(identifier)]
+            await lifecycle.purge(session, identifier)
+            await session.execute(
+                delete(MessageAttachment).where(MessageAttachment.attachment_id == identifier)
+            )
+            await session.execute(delete(CorpusDocument).where(CorpusDocument.id == identifier))
+            await session.delete(row)
+            await session.flush()
+            if not await still_named(session, row.storage_key):
+                orphaned.append(row.storage_key)
+        # After the commit: a bucket cannot take a delete back.
+        for key in orphaned:
+            try:
+                if await lifecycle.wanted_until(runtime.storage, key) is None:
+                    await runtime.storage.delete(key)
+            except Exception:
+                logger.error(
+                    "A deleted Kit file's stored object could not be deleted", exc_info=True
+                )
     return found
 
 
@@ -233,10 +368,13 @@ def require_few(files: Sequence[File]) -> None:
 
 __all__ = [
     "MAX_UPLOAD_BYTES",
+    "NO_FILE",
     "Form",
     "Stored",
+    "free",
     "read",
     "read_form",
+    "remove",
     "require_few",
     "store",
     "taken",

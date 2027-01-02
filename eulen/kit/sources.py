@@ -16,6 +16,7 @@ Nothing here is guessed. An answer whose markers do not line up with its verifie
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Final
@@ -36,6 +37,15 @@ from eulen.knowledge.text import query_language
 _HEADING: Final = LocalisedText(en="Sources", ar="المصادر")
 _DOI: Final = "doi:"
 _ADDRESS: Final = "url:"
+_UNTITLED: Final = LocalisedText(en="A source with no title", ar="مصدر بلا عنوان")
+_IDENTIFIER: Final = re.compile(r"(?!doi:|https?:)[a-z][a-z0-9_]*:\S+")
+"""What an index calls a work, which stands for the title of one that has none
+(`knowledge.external.papers`). It names the index, so a caller is not shown it."""
+
+
+def titled(title: str, language: Language) -> str:
+    """A source's title, as a caller is shown it."""
+    return _UNTITLED.resolve(language) if _IDENTIFIER.fullmatch(title) else title
 
 
 def address(source_name: str | None) -> str | None:
@@ -57,13 +67,13 @@ async def passages(
     *,
     message_id: uuid.UUID,
     content: str,
-    owner_id: uuid.UUID,
+    kit_key_id: uuid.UUID,
     files: Sequence[uuid.UUID] = (),
 ) -> tuple[Passage, ...]:
     """`content` in pieces, each closed by the marker its sources belong to, then the list of them.
 
-    `files` are the request's own files in the order they were sent, so that a citation to one can
-    say which it was."""
+    Only a file `kit_key_id` brought is given an id. `files` are the request's own files in the
+    order they were sent, so that a citation to one can say which it was."""
     cited = (await service.citations_for(session, [message_id])).get(message_id, ())
     resolved = service.citation_markers(content, cited)
     if not resolved:
@@ -86,7 +96,7 @@ async def passages(
         (
             await session.execute(
                 select(Attachment.id, Attachment.filename).where(
-                    Attachment.id.in_(documents), Attachment.owner_user_id == owner_id
+                    Attachment.id.in_(documents), Attachment.kit_key_id == kit_key_id
                 )
             )
         )
@@ -95,6 +105,7 @@ async def passages(
     )
     places = {identifier: place for place, identifier in enumerate(files)}
 
+    language = language_of(content)
     found: list[Passage] = []
     listed: dict[int, Source] = {}
     position = 0
@@ -105,7 +116,7 @@ async def passages(
             file = uploaded.get(row.document_id)
             source = Source(
                 id=str(row.id),
-                title=file or row.document_title,
+                title=file or titled(row.document_title, language),
                 quote=row.quote,
                 url=address(named.get(row.document_id)) if file is None else None,
                 file_id=file_id(row.document_id) if file is not None else None,
@@ -118,7 +129,7 @@ async def passages(
             Passage(content[position : marker.end], tuple(sources), marker.end - marker.start)
         )
         position = marker.end
-    found.append(Passage(content[position:] + _list(listed, language_of(content))))
+    found.append(Passage(content[position:] + _list(listed, language)))
     return tuple(found)
 
 
@@ -135,4 +146,4 @@ def _list(listed: Mapping[int, Source], language: Language) -> str:
     return f"\n\n**{_HEADING.resolve(language)}**\n\n" + "\n\n".join(lines)
 
 
-__all__ = ["address", "language_of", "passages"]
+__all__ = ["address", "language_of", "passages", "titled"]

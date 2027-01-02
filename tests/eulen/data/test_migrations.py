@@ -67,7 +67,7 @@ from tests.conftest import (
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
 _ATTACHMENTS = cast("Table", Attachment.__table__)
-"""The same for `attachments`, which gained `from_kit` (0121) after those staged here."""
+"""The same for `attachments`, which gained `kit_key_id` (0121) after those staged here."""
 _LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
 """The same for `library_items`, which gained courses (0089, 0095) after those staged here."""
 _REFERENCE_IMPORT_RECORDS = cast("Table", ReferenceImportRecord.__table__)

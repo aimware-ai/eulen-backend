@@ -259,10 +259,20 @@ class AgentQueries(AgentReads):
         """A deliberation is exported as its synthesis only (§16.4).
 
         Every subject is the requester's own or it does not exist (§21.2), so a session
-        another student owns is answered exactly as an id that names nothing.
+        another student owns is answered exactly as an id that names nothing. So is one an Eulen
+        Kit key asked for: the app shows nothing of those (§16.7). The join is an outer one for
+        the sessions that have no thread (`CouncilSession.thread_id`).
         """
-        council = await session.get(CouncilSession, subject_id)
-        if council is None or council.user_id != owner_id:
+        council = await session.scalar(
+            select(CouncilSession)
+            .outerjoin(Thread, Thread.id == CouncilSession.thread_id)
+            .where(
+                CouncilSession.id == subject_id,
+                CouncilSession.user_id == owner_id,
+                in_app(),
+            )
+        )
+        if council is None:
             return None
         synthesis = (
             await session.execute(

@@ -5,23 +5,30 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from typing import Any, Final
 
 import httpx2
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import update
 
+from eulen.accounts import copy as app_copy
 from eulen.accounts.dependencies import STATE_ATTRIBUTE
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.models import Language, User
+from eulen.accounts.subscriptions import Tier
 from eulen.inference import client as inference
 from eulen.inference.client import InferenceError, failure_of
 from eulen.kit import chat_completions, messages, responses
 from eulen.kit.envelopes import MESSAGES, Protocol, body, fault, headers
 from eulen.kit.models import Experience
+from eulen.kit.progress import Narrator
+from eulen.kit.sources import titled
 from eulen.knowledge.external.pacing import KNOWN_VENDORS
-from tests.eulen.kit.conftest import Kit
+from tests.eulen.kit.conftest import Kit, add_paper
+from tests.eulen.kit.test_answers import CITED, script_council, script_research
 
 VENDORS: Final = frozenset(KNOWN_VENDORS) - {"core"} | {
     *("openrouter", "deepseek", "qwen", "cohere", "mistral", "gemini", "gpt", "claude", "llama"),
@@ -39,6 +46,10 @@ INTERNAL: Final = re.compile(
 )
 NAMED: Final = re.compile(
     "|".join(rf"(?<![a-z]){re.escape(name)}(?![a-z])" for name in sorted(VENDORS)), re.IGNORECASE
+)
+
+APP_COPY: Final = tuple(
+    text for text in vars(app_copy).values() if isinstance(text, app_copy.LocalisedText)
 )
 
 
@@ -71,6 +82,27 @@ class TestNoFailureNamesAnything:
         found = fault(code.value)
         assert_says_nothing(json.dumps(body(protocol, found, "ref")))
         assert found.status >= 400
+
+    @pytest.mark.parametrize("code", list(ErrorCode))
+    def test_nor_hands_on_what_the_app_says_to_a_person(self, code: ErrorCode) -> None:
+        """Whose sentence speaks of a screen, in the language the key's owner chose there."""
+        found = fault(code.value, status_code=400, details={"reason": "the app's own words"})
+        assert found.message and "the app's own words" not in found.message
+        for copy in APP_COPY:
+            assert found.message not in (copy.en, copy.ar)
+        assert found.message.isascii(), "a caller who did not choose Arabic is not given it"
+
+    async def test_nor_the_language_its_owner_reads_eulen_in(
+        self, kit: Kit, subscribe: Callable[..., Awaitable[Any]]
+    ) -> None:
+        async with kit.runtime.database.session() as session:
+            await session.execute(update(User).values(preferred_language=Language.AR))
+        await subscribe(kit.user_id, Tier.IDLE)
+        answer = await kit.http.get(
+            "/kit/v1/models", headers=kit.headers | {"accept-language": "en"}
+        )
+        assert answer.status_code == 403
+        assert answer.json()["error"]["message"].isascii()
 
     def test_of_the_kits_own_words(self) -> None:
         for message in MESSAGES.values():
@@ -234,6 +266,16 @@ async def _streamed(kit: Kit, path: str, asked: dict[str, Any]) -> str:
     return answer.text
 
 
+@pytest.mark.parametrize("language", list(Language))
+def test_a_work_with_no_title_is_not_called_what_an_index_calls_it(language: Language) -> None:
+    said = Narrator(language).research({"kind": "source", "title": "openalex:w2741809807"})
+    assert said is not None
+    assert_says_nothing(said)
+    assert "w2741809807" not in said
+    for title in ("Cells: a history", "doi:10.1000/cells", "https://x.test/a"):
+        assert titled(title, language) == title
+
+
 class TestInsideAStream:
     async def test_a_failure_names_nothing(self, kit: Kit) -> None:
         kit.model.breaks = True
@@ -255,6 +297,20 @@ class TestInsideAStream:
         assert_says_nothing(listed.text)
         assert all(model["owned_by"] == "eulen" for model in listed.json()["data"])
         assert [model["id"] for model in listed.json()["data"]] == list(Experience)
+
+    async def test_nor_what_long_work_says_of_its_steps(self, kit: Kit) -> None:
+        """A plan, its searches, its sources and the views: every line our own code writes."""
+        await add_paper(kit)
+        for model in ("eulen-deep-research", "eulen-council"):
+            if model == "eulen-council":
+                script_council(kit, "Two cells.")
+            else:
+                script_research(kit, CITED)
+            text = await _streamed(
+                kit, "responses", {"model": model, "stream": True, "input": "How do cells divide?"}
+            )
+            assert "reasoning_summary_text" in text and "response.completed" in text
+            assert_says_nothing(text)
 
     async def test_something_nobody_foresaw_still_ends_the_stream(
         self, kit: Kit, monkeypatch: pytest.MonkeyPatch

@@ -214,9 +214,9 @@ def saved_documents(user_id: object | None) -> Select[tuple[uuid.UUID]]:
     )
 
 
-_ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
+_ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"), column("kit_key_id"))
 """`attachments`, referenced by name for the same reason: `chat` depends on `knowledge`. Only the
-two columns that say whose an attachment is."""
+columns that say whose an attachment is."""
 
 _DOCUMENTS = table("documents", column("id"), column("user_id"), column("deleted_at"))
 """Writer's `documents`, referenced by name for the same reason as `library_items`."""
@@ -274,7 +274,8 @@ async def unavailable_scope_ids(
     owned rung can retrieve it as (its document is the attachment's id, under the student's
     tenant), so anything else could only answer from nothing. Not narrowed to the thread's own
     files: the reader opens a new conversation scoped to the file it shows, and in a shared
-    thread another member's file is never this student's to retrieve. A file still being read
+    thread another member's file is never this student's to retrieve. A file only an Eulen Kit key
+    brought is that key's and not the app's (§16.7). A file still being read
     is accepted: until it has been, retrieval finds nothing in it, as for a file with no text.
     """
     if scope is None:
@@ -286,7 +287,9 @@ async def unavailable_scope_ids(
         own = set(
             await session.scalars(
                 select(_ATTACHMENTS.c.id).where(
-                    _ATTACHMENTS.c.id.in_(scope.ids), _ATTACHMENTS.c.owner_user_id == user_id
+                    _ATTACHMENTS.c.id.in_(scope.ids),
+                    _ATTACHMENTS.c.owner_user_id == user_id,
+                    _ATTACHMENTS.c.kit_key_id.is_(None),
                 )
             )
         )

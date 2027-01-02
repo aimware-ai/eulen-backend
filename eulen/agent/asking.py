@@ -5,7 +5,8 @@ queue and say so honestly where the queue cannot be reached; follow its events; 
 app's routes and the Eulen Kit's are both made of these, so the two cannot come to differ.
 
 **Whose thread it is asked in is the caller's to have proved**, as it is `deep_research.start`'s:
-the app through `chat.service.postable`, the Kit through `chat.kit_threads`.
+the app does through `chat.service.postable`. A Kit request has no thread yet, and its own is
+opened here (`research_from_kit`, `council_from_kit`), in the transaction that admits the work.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +33,7 @@ from eulen.agent.models import (
     DeepResearchStopReason,
 )
 from eulen.agent.runtime import AgentRuntime
+from eulen.chat import kit_threads
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
     TERMINAL,
@@ -45,6 +48,82 @@ from eulen.services.skills import Skill
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class FromKit:
+    """One question asked through the Eulen Kit (§16.7), and what came with it."""
+
+    opening: kit_threads.Opening
+    linked: kit_threads.Linked
+    question: str
+    attachment_ids: Sequence[uuid.UUID] = ()
+    """The files sent with the question, kept with it."""
+
+    material: str | None = None
+    """The words of every file of the conversation. Neither kind of work reads attachments."""
+
+    skills: Sequence[Skill] = ()
+    instructions: str | None = None
+    level: str | None = None
+
+
+async def research_from_kit(
+    runtime: AgentRuntime, *, user: User, subscription: Subscription, asked: FromKit
+) -> uuid.UUID:
+    """`research` in a thread of its own, opened with the run and tied to the request that asked
+    for it, or not at all. Its id.
+
+    The question is kept in the thread as its caller's message once the run has taken what was said
+    before it, so the run reads it once, as its question."""
+    async with runtime.database.session() as session:
+        thread = await kit_threads.open_kit_thread(session, asked.opening)
+        run = await deep_research.start(
+            session,
+            user=user,
+            subscription=subscription,
+            thread_id=thread.id,
+            query=asked.question,
+            confirmed=True,
+            credit_service=runtime.credits,
+            client=runtime.client,
+            settings=runtime.settings,
+            skills=asked.skills,
+            material=asked.material,
+            instructions=asked.instructions,
+            level=asked.level,
+        )
+        run_id = run.id
+        await kit_threads.ask(session, thread, asked.question, asked.attachment_ids)
+        await asked.linked(session, thread.id, run_id)
+    await _begin_research(runtime, run_id, subscription)
+    return run_id
+
+
+async def council_from_kit(
+    runtime: AgentRuntime, *, user: User, subscription: Subscription, asked: FromKit
+) -> uuid.UUID:
+    """`research_from_kit`'s counterpart."""
+    async with runtime.database.session() as session:
+        thread = await kit_threads.open_kit_thread(session, asked.opening)
+        convened = await council_work.start(
+            session,
+            user=user,
+            subscription=subscription,
+            thread_id=thread.id,
+            question=asked.question,
+            credit_service=runtime.credits,
+            client=runtime.client,
+            skills=asked.skills,
+            material=asked.material,
+            instructions=asked.instructions,
+            level=asked.level,
+        )
+        session_id = convened.id
+        await kit_threads.ask(session, thread, asked.question, asked.attachment_ids)
+        await asked.linked(session, thread.id, session_id)
+    await _begin_council(runtime, session_id, subscription)
+    return session_id
+
+
 async def research(
     runtime: AgentRuntime,
     *,
@@ -54,8 +133,6 @@ async def research(
     query: str,
     confirmed: bool,
     skills: Sequence[Skill] = (),
-    instructions: str | None = None,
-    level: str | None = None,
     idempotency_key: str | None = None,
 ) -> uuid.UUID:
     """Start a Deep Research run (`deep_research.start`) and hand it to a worker. Its id."""
@@ -72,14 +149,18 @@ async def research(
             settings=runtime.settings,
             idempotency_key=idempotency_key,
             skills=skills,
-            instructions=instructions,
-            level=level,
         )
         run_id = run.id
+    await _begin_research(runtime, run_id, subscription)
+    return run_id
+
+
+async def _begin_research(
+    runtime: AgentRuntime, run_id: uuid.UUID, subscription: Subscription
+) -> None:
     if not await _dispatch(runtime, RUN_DEEP_RESEARCH, run_id):
         await _abandon_research(runtime, run_id, subscription)
         raise errors.provider_unavailable()
-    return run_id
 
 
 async def council(
@@ -90,8 +171,6 @@ async def council(
     thread_id: uuid.UUID,
     question: str,
     skills: Sequence[Skill] = (),
-    instructions: str | None = None,
-    level: str | None = None,
     idempotency_key: str | None = None,
 ) -> uuid.UUID:
     """Convene a Council session (`council.start`) and hand it to a worker. Its id."""
@@ -106,14 +185,18 @@ async def council(
             client=runtime.client,
             idempotency_key=idempotency_key,
             skills=skills,
-            instructions=instructions,
-            level=level,
         )
         session_id = convened.id
+    await _begin_council(runtime, session_id, subscription)
+    return session_id
+
+
+async def _begin_council(
+    runtime: AgentRuntime, session_id: uuid.UUID, subscription: Subscription
+) -> None:
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):
         await _abandon_council(runtime, session_id, subscription)
         raise errors.provider_unavailable()
-    return session_id
 
 
 async def cancel_research(
@@ -321,10 +404,13 @@ async def _abandon_council(
 
 
 __all__ = [
+    "FromKit",
     "cancel_council",
     "cancel_research",
     "council",
     "council_events",
+    "council_from_kit",
     "research",
     "research_events",
+    "research_from_kit",
 ]

@@ -6,7 +6,11 @@ caller's session, and the caller commits.
 
 **Read by the key that made it, never by another of the same account.** A key that may know its
 owner and a key placed in a shared tool belong to one person, and the second must not read what the
-first was answered.
+first was answered. Nor does one key read what it was answered while it knew its owner, once it no
+longer does.
+
+**An `Idempotency-Key` names a request while it runs and once it has succeeded.** One that failed,
+was refused or was stopped gives its name up (`_close`), so sending it again is asking again.
 """
 
 from __future__ import annotations
@@ -23,14 +27,10 @@ from eulen.accounts import errors
 from eulen.accounts.models import KitKey
 from eulen.agent.models import CouncilSession, DeepResearchRun
 from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus
-from eulen.chat.models import (
-    ANSWERED,
-    Generation,
-    GenerationStatus,
-    TurnRequest,
-    TurnRequestStatus,
-)
+from eulen.chat.models import ANSWERED, Generation, GenerationStatus, Thread, TurnRequest
 from eulen.data.locks import lock_content_address
+from eulen.kit.counting import Usage
+from eulen.kit.envelopes import RefusedError
 from eulen.kit.models import KitRequest, KitRequestStatus
 
 UNFINISHED_AFTER: Final = timedelta(minutes=30)
@@ -46,13 +46,16 @@ async def opened(
     reference: str | None = None,
     background: bool = False,
     idempotency_key: str | None = None,
+    seal: bytes | None = None,
+    sent_tokens: int | None = None,
     previous: KitRequest | None = None,
 ) -> tuple[KitRequest, bool]:
     """A new request, and `True`; or the one `idempotency_key` already opened, and `False`.
 
-    A key is its Kit key's own, and a blank one is no key. Two resends arriving together are
-    serialised, so the second finds the first's row once that has committed. Commit straight after
-    this, before the work starts, or the second waits for the work.
+    A key is its Kit key's own, and a blank one is no key. `seal` is what was asked
+    (`KitPrincipal.seal`): a key sent again with something else is refused. Two resends arriving
+    together are serialised, so the second finds the first's row once that has committed. Commit
+    straight after this, before the work starts, or the second waits for the work.
     """
     idempotency_key = idempotency_key or None
     if idempotency_key is not None:
@@ -63,6 +66,17 @@ async def opened(
             )
         )
         if existing is not None:
+            await settle(session, [existing])
+            if await _closed_to(session, existing, key):
+                existing.idempotency_key = None
+            await session.flush()
+        if existing is not None and existing.idempotency_key is not None:
+            if existing.request_seal != seal:
+                raise RefusedError(
+                    "This `Idempotency-Key` was already used for another request. Send a new one.",
+                    code="idempotency_key_reused",
+                    status_code=409,
+                )
             return existing, False
     request = KitRequest(
         user_id=key.user_id,
@@ -72,6 +86,8 @@ async def opened(
         reference=reference,
         background=background,
         idempotency_key=idempotency_key,
+        request_seal=seal,
+        sent_tokens=sent_tokens,
         previous_request_id=previous.id if previous is not None else None,
     )
     session.add(request)
@@ -110,12 +126,18 @@ async def finished(
     *,
     error_code: str | None = None,
     message_id: uuid.UUID | None = None,
+    used: Usage | None = None,
+    cut_at: int | None = None,
 ) -> None:
-    """Record how a request ended. The first ending stands."""
+    """Record how a request ended, and what its caller was told it used. The first ending stands;
+    where that came from the work itself (`settle`), what the caller was told still joins it."""
     request = await session.get_one(KitRequest, request_id, with_for_update=True)
     if request.status == KitRequestStatus.RUNNING:
         _close(request, status, error_code, message_id, datetime.now(UTC))
-        await session.flush()
+        request.cut_at = cut_at
+    if used is not None and request.status == status and request.answer_tokens is None:
+        request.answer_tokens, request.thought_tokens = used.answer, used.thought
+    await session.flush()
 
 
 async def read(session: AsyncSession, request_id: uuid.UUID, *, key: KitKey) -> KitRequest:
@@ -124,20 +146,40 @@ async def read(session: AsyncSession, request_id: uuid.UUID, *, key: KitKey) -> 
     request = await session.scalar(
         select(KitRequest).where(KitRequest.id == request_id, KitRequest.kit_key_id == key.id)
     )
-    if request is None:
+    if request is None or await _closed_to(session, request, key):
         raise errors.not_found()
     await settle(session, [request])
     return request
+
+
+async def _closed_to(session: AsyncSession, request: KitRequest, key: KitKey) -> bool:
+    """Whether `request` was answered while `key` knew its owner, and it no longer does: the
+    answer may hold something personal, so it is as absent as another key's."""
+    if key.knows_me or request.thread_id is None:
+        return False
+    return bool(
+        await session.scalar(select(Thread.kit_knows_me).where(Thread.id == request.thread_id))
+    )
 
 
 async def settle(session: AsyncSession, requests: Sequence[KitRequest]) -> None:
     """Bring rows that still say `running` up to date with the work they caused.
 
     Work can end with nobody connected: a background request, or one whose process died. Its own
-    row knows how it ended, so this one asks it rather than being told.
+    row knows how it ended, so this one asks it rather than being told. Each row is held and read
+    again first, so an ending recorded meanwhile by whoever was answering stands.
     """
     now = datetime.now(UTC)
     running = [row for row in requests if row.status == KitRequestStatus.RUNNING]
+    if running:
+        await session.execute(
+            select(KitRequest)
+            .where(KitRequest.id.in_([row.id for row in running]))
+            .order_by(KitRequest.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        running = [row for row in running if row.status == KitRequestStatus.RUNNING]
     for row in running:
         if row.turn_request_id is not None:
             await _settle_turn(session, row, row.turn_request_id, now)
@@ -167,21 +209,14 @@ def _close(
     row.error_code = error_code
     row.message_id = message_id
     row.finished_at = at
+    if status is not KitRequestStatus.SUCCEEDED:
+        row.idempotency_key = None
 
 
 async def _settle_turn(
     session: AsyncSession, row: KitRequest, turn_request_id: uuid.UUID, now: datetime
 ) -> None:
     turn = await session.get_one(TurnRequest, turn_request_id)
-    if turn.status is TurnRequestStatus.WITHDRAWN:
-        _close(row, KitRequestStatus.CANCELLED, None, None, turn.closed_at or now)
-        return
-    if turn.status is TurnRequestStatus.REFUSED:
-        code = (turn.refusal or {}).get("code", _UNAVAILABLE)
-        _close(row, KitRequestStatus.FAILED, str(code), None, turn.closed_at or now)
-        return
-    if turn.generation_id is None:
-        return
     generation = await session.get_one(Generation, turn.generation_id)
     ended = turn.closed_at or now
     if generation.status in ANSWERED:

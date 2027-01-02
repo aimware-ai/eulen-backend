@@ -356,7 +356,7 @@ class Composed:
     reservation_id: uuid.UUID
 
 
-async def compose(
+async def compose[T](
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -368,15 +368,13 @@ async def compose(
     skills: Sequence[Skill] = (),
     caller_instructions: str | None = None,
     request_text: str | None = None,
-) -> Composed:
-    """The set `generate` would make, returned instead of stored: admitted, written, checked and
-    charged in the same way. What the Eulen Kit gives a program (§16.7), whose cards are its own to
-    keep and no business of the owner's card list. `caller_instructions` are that program's
-    (`inference.caller`)."""
-
-    async def returned(composed: Composed) -> Composed:
-        return composed
-
+    keep: Callable[[Composed], Awaitable[T]],
+) -> T:
+    """The set `generate` would make, handed to `keep` instead of the card list: admitted,
+    written, checked and charged in the same way. What the Eulen Kit gives a program (§16.7), whose
+    cards are its own to keep and no business of the owner's card list. `keep` runs inside the
+    metered action, so a set its caller could not store is not charged for. `caller_instructions`
+    are that program's (`inference.caller`)."""
     return await _made(
         metered=metered,
         subscription=subscription,
@@ -388,7 +386,7 @@ async def compose(
         skills=skills,
         caller_instructions=caller_instructions,
         request_text=request_text,
-        store=returned,
+        store=keep,
     )
 
 

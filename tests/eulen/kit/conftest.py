@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -68,6 +69,9 @@ class Bucket:
         self.objects[key] = data
         return key
 
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+
     def __getattr__(self, name: str) -> Any:
         async def signed(*_args: Any, **_kwargs: Any) -> str:
             return "https://bucket.test/signed"
@@ -83,6 +87,18 @@ class Worker(InlineQueue):
     def __init__(self, app: FastAPI, bucket: Bucket) -> None:
         super().__init__(app)
         self._bucket = bucket
+        self._waiting: list[Callable[[], Awaitable[None]]] | None = None
+
+    def hold(self) -> None:
+        """Keep what is queued from now on, as a broker does whose workers are all busy."""
+        self._waiting = []
+
+    async def release(self) -> None:
+        """Hand over everything that waited."""
+        waited, self._waiting = self._waiting, None
+        assert waited, "nothing was queued"
+        for start in waited:
+            await start()
 
     async def enqueue_job(
         self,
@@ -92,6 +108,18 @@ class Worker(InlineQueue):
         _job_id: str | None = None,
         **keywords: object,
     ) -> None:
+        if self._waiting is not None:
+            self._waiting.append(
+                functools.partial(
+                    self.enqueue_job,
+                    name,
+                    *arguments,
+                    _queue_name=_queue_name,
+                    _job_id=_job_id,
+                    **keywords,
+                )
+            )
+            return
         work = {
             RUN_DEEP_RESEARCH: agent_jobs.run_deep_research,
             RUN_COUNCIL: agent_jobs.run_council,
@@ -128,7 +156,9 @@ class Worker(InlineQueue):
                 break
             await asyncio.sleep(0.02)
         async with runtime.database.session() as session:
-            row = await session.get_one(Attachment, identifier)
+            row = await session.get(Attachment, identifier)
+            if row is None:
+                return  # deleted before it was read
             text = self._bucket.objects[row.storage_key].decode("utf-8", "replace")
             if "UNREADABLE" in text:
                 row.ingest_status = IngestStatus.FAILED
@@ -213,6 +243,7 @@ class Kit:
     model: Model
     http: httpx2.AsyncClient
     bucket: Bucket
+    worker: Worker
 
     @property
     def openai(self) -> openai.AsyncOpenAI:
@@ -238,6 +269,58 @@ class Kit:
         runtime = getattr(self.app.state, CHAT)
         assert isinstance(runtime, ChatRuntime)
         return runtime
+
+
+class Caller:
+    """A program whose connection is its own to close, as no HTTP client here can: one that gave
+    up, or whose network went."""
+
+    def __init__(
+        self, kit: Kit, path: str, body: dict[str, Any], *, idempotency_key: str | None = None
+    ) -> None:
+        raw = json.dumps(body).encode()
+        self._left = asyncio.Event()
+        self._received = [{"type": "http.request", "body": raw, "more_body": False}]
+        self.sent: list[dict[str, Any]] = []
+        headers = [
+            (b"authorization", f"Bearer {kit.secret}".encode()),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode()),
+        ]
+        if idempotency_key is not None:
+            headers.append((b"idempotency-key", idempotency_key.encode()))
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": headers,
+            "client": ("testclient", 1),
+            "server": ("kit", 80),
+        }
+        self._served = asyncio.create_task(kit.app(scope, self._receive, self._send))
+
+    async def _receive(self) -> dict[str, Any]:
+        if self._received:
+            return self._received.pop()
+        await self._left.wait()
+        return {"type": "http.disconnect"}
+
+    async def _send(self, message: Any) -> None:
+        if self._left.is_set():
+            raise OSError("the client has gone")
+        self.sent.append(message)
+
+    async def leave(self) -> None:
+        """Go, and wait until the application has dealt with it."""
+        self._left.set()
+        await asyncio.wait({self._served}, timeout=20)
+        assert self._served.done()
 
 
 @pytest.fixture
@@ -299,6 +382,7 @@ async def kit_for(
             model=model,
             http=http,
             bucket=bucket,
+            worker=worker,
         )
 
     yield make

@@ -64,7 +64,7 @@ def read_id(value: str, param: str) -> uuid.UUID:
         return uuid.UUID(hex=value.removeprefix(PREFIX))
     except ValueError:
         raise RefusedError(
-            f"There is no response called `{value}`.",
+            "There is no response with this id for this key.",
             param=param,
             code=ErrorCode.NOT_FOUND.value,
             status_code=404,
@@ -125,11 +125,14 @@ def _metadata(raw: object) -> dict[str, str] | None:
     found = asks.object_of(raw, "metadata")
     if not all(isinstance(value, str) for value in found.values()):
         asks.wrong("metadata", "an object whose values are strings")
+    for name, value in found.items():
+        asks.clean(name, "metadata")
+        asks.clean(value, "metadata")
     return found
 
 
 def _refuse(body: Mapping[str, Any]) -> None:
-    asks.no_tools(body.get("tools"), "tools", searches=("web_search",))
+    asks.no_tools(body, search="web_search")
     asks.refuse_if_set(body, "top_logprobs", "Token probabilities are not available.")
     asks.refuse_if_set(
         body,
@@ -205,7 +208,7 @@ def _content(raw: object, place: str) -> tuple[str, tuple[asks.File, ...]]:
 
 def _file(part: Mapping[str, Any], at: str, *, image: bool) -> asks.File:
     if part.get("file_id") is not None:
-        return asks.upload(part["file_id"], f"{at}.file_id", image=image)
+        return asks.upload(part["file_id"], f"{at}.file_id")
     if part.get("file_url") is not None:
         asks.remote(f"{at}.file_url")
     name = "image_url" if image else "file_data"
@@ -213,7 +216,7 @@ def _file(part: Mapping[str, Any], at: str, *, image: bool) -> asks.File:
     if not data:
         asks.wrong(at, f"an object with `file_id` or `{name}`")
     filename = asks.text_of(part, "filename", f"{at}.filename")
-    return asks.inline(data, f"{at}.{name}", filename=filename, image=image)
+    return asks.inline(data, f"{at}.{name}", filename=filename)
 
 
 # --------------------------------------------------------------------------- writing ---
@@ -423,7 +426,6 @@ async def stream(
     yield event("response.created", response=opened)
     yield event("response.in_progress", response=opened)
     async for found in events:
-        meter.take(found)
         index = 1 if written.thought else 0
         match found:
             case Quiet():
