@@ -781,10 +781,18 @@ class StreamHub:
                 continue
             failures = 0
             for key, entries in result or ():
+                # One who joined while this read waited may stand before where it began: what lies
+                # between is theirs to be given first, by the next read.
+                began = position(streams[str(key)])
+                followers = [
+                    follower
+                    for follower in self._followers.get(str(key), ())
+                    if position(follower.cursor) >= began
+                ]
                 for entry_id, fields in entries:
                     read_to = str(entry_id)
                     event = _parse(read_to, fields)
-                    for follower in tuple(self._followers.get(str(key), ())):
+                    for follower in followers:
                         if position(read_to) > position(follower.cursor):
                             follower.cursor = read_to
                             if event is not None:
