@@ -158,7 +158,7 @@ class Worker(InlineQueue):
                 break
             await asyncio.sleep(0.02)
         async with runtime.database.session() as session:
-            row = await session.get(Attachment, identifier)
+            row = await session.get(Attachment, identifier, with_for_update=True)
             if row is None:
                 return  # deleted before it was read
             text = self._bucket.objects[row.storage_key].decode("utf-8", "replace")
