@@ -3668,6 +3668,26 @@ release's commit.
      worker does not know `read_stated_dois` and refuses it once, which the log says; the row is
      made again when this version's `scheduler` starts.
 
+**0121 (the Eulen Kit, over two releases; a person's keys for their own programs).** The rule
+of 0117 holds, because every service reads `threads`, `turn_requests` and `attachments`: the second
+release is merged only once the first is the active deployment of every service, and `api`'s active
+deployment must be the first release's commit.
+
+1. **0121, with no code.** The tables `kit_keys` and `kit_requests`, and the columns
+   `threads.kit_key_id`, `threads.kit_knows_me`, `turn_requests.instructions`,
+   `turn_requests.reasoning_level` and `attachments.kit_key_id`. That release neither reads nor
+   writes them.
+   - *The locks.* `ACCESS EXCLUSIVE` on `threads`, `turn_requests` and `attachments`, until the
+     migration commits. No row is rewritten; `threads` and `attachments` are read, to validate empty
+     foreign keys and to build empty partial indexes, and the unique index over an account's files
+     (`uq_attachments_owner_user_id_sha256`) is built again. The foreign keys of the two new tables also hold
+     back writes to `users`, `messages`, `deep_research_runs` and `council_sessions`, which
+     nothing reads through. Each lock is waited for five seconds at most; not getting one fails the
+     deploy, which changes nothing and is run again.
+   - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
+     version is needed for another reason, revert that code in a new commit and keep this migration's
+     file.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored

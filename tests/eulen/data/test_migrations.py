@@ -523,6 +523,9 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "page_reads",
         # 0103 — §16.5.2: which card sets are shared with which study group.
         "study_group_card_sets",
+        # 0121: the keys of a person's own programs, and what each asked for.
+        "kit_keys",
+        "kit_requests",
     }
 
 
