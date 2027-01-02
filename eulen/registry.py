@@ -41,6 +41,7 @@ from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.billing.manifest import MANIFEST as BILLING
 from eulen.blocks import BlockKind, BlockManifest, Extension, JobQueue, QueuedJob, Unavailable
 from eulen.chat.manifest import MANIFEST as CHAT
+from eulen.kit.manifest import MANIFEST as KIT
 from eulen.knowledge.manifest import MANIFEST as KNOWLEDGE
 from eulen.memory.manifest import MANIFEST as MEMORY
 from eulen.observability.router import router as health_router
@@ -87,6 +88,7 @@ KERNEL: Final = BlockManifest(
     ),
     prompts=(
         "eulen/inference/audience.py",
+        "eulen/inference/caller.py",
         "eulen/inference/campus.py",
         "eulen/inference/context.py",
         "eulen/inference/guide.py",
@@ -130,5 +132,6 @@ MANIFESTS: Final[tuple[BlockManifest, ...]] = (
     RETENTION,
     ANALYTICS,
     KNOWLEDGE,
+    KIT,
 )
 """Every manifest, in mount order: the kernel, the platform-services tier, then the blocks."""

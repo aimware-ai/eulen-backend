@@ -717,7 +717,9 @@ class Turn:
         """Clear `request` against the account's daily ceiling (§18.9), and against the
         student's 31-day one at the most it can cost."""
         await _require_open_account(self._credits, self._client)
-        bound = request_bound(self._credits, self._client, request, at) * attempts
+        bound = attempts * await asyncio.to_thread(
+            request_bound, self._credits, self._client, request, at
+        )
         exposure = uuid.uuid4()
         try:
             clearance = await self._credits.open_call(
@@ -762,7 +764,7 @@ class Turn:
         against; this budget decides how much correction a student's account is offered."""
         async with self._database.session() as session:
             remaining = await self._credits.absorbed_remaining(session, self._subscription, at)
-        return remaining >= self._predicted(request, at)
+        return remaining >= await asyncio.to_thread(self._predicted, request, at)
 
     # ------------------------------------------------------------------ calls ---
 

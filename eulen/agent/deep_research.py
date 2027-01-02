@@ -208,7 +208,7 @@ from eulen.agent.stopcondition import (
 )
 from eulen.agent.toolloop import StopRequestedError, ToolLoopResult, ToolRunSet, run_tool_loop
 from eulen.agent.trail import SubQuestionState, TrailWriter
-from eulen.chat import script_guard
+from eulen.chat import kit_threads, script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -615,6 +615,22 @@ def report_bound(
     )
 
 
+def run_bound(
+    metering: CreditService,
+    client: InferenceClient,
+    *,
+    language: Language,
+    query: str,
+    dial: str,
+    at: datetime,
+    context: Sequence[WireMessage] = (),
+) -> Decimal:
+    """The room a run asks of the ceiling to start: one research call, which reads what the plan
+    reads, and the report."""
+    plan = _planning_request(language, query, dial, client.levels, context)
+    return request_bound(metering, client, plan, at) + report_bound(metering, client, dial, at)
+
+
 async def start(
     session: AsyncSession,
     *,
@@ -629,6 +645,7 @@ async def start(
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
     skills: Sequence[Skill] = (),
+    prepared: agent_context.Prepared | None = None,
     idempotency_key: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, admit, then open the run.
@@ -644,6 +661,9 @@ async def start(
     if one did, so the run can report back to it when it ends. `skills` are the student's own
     choice, already checked (§15.6): they shape the report the run writes and nothing the run
     searches for, and the plan and the research may add to them, never replace them.
+
+    `prepared` is what a caller of the Eulen Kit sent for this one answer (§16.7), with who its key
+    may say is asking: taken as it is in place of the thread's own.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
@@ -695,18 +715,29 @@ async def start(
     # and therefore of the room the run asks for (§12.2, `eulen/agent/context.py`). Read once,
     # here, and kept on the checkpoint, so what the run sends is what it was admitted with. The
     # caller has already proved the student may post in this thread.
-    context = await agent_context.conversation(
-        session, thread_id, user=user, limit=settings.agent_context_max_messages
-    )
-    dial = client.levels.resolve(user.reasoning_default)
-    plan = _planning_request(user.preferred_language, query, dial, client.levels, context)
+    if prepared is None:
+        reader = user
+        context = await agent_context.conversation(
+            session, thread_id, user=user, limit=settings.agent_context_max_messages
+        )
+        dial = client.levels.resolve(user.reasoning_default)
+        room = run_bound(
+            credit_service,
+            client,
+            language=user.preferred_language,
+            query=query,
+            dial=dial,
+            at=moment,
+            context=context,
+        )
+    else:
+        reader, context = prepared.reader, prepared.context
+        dial, room = prepared.dial, prepared.room
     admission = await credit_service.reserve(
         subscription,
         action=Action.DEEP_RESEARCH,
         now=moment,
-        # One research call, which reads what the plan reads, and the report.
-        room=request_bound(credit_service, client, plan, moment)
-        + report_bound(credit_service, client, dial, moment),
+        room=room,
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -720,7 +751,7 @@ async def start(
         reservation_id=admission.reservation.id,
         checkpoint=RunCheckpoint(
             dial=dial,
-            language=user.preferred_language.value,
+            language=reader.preferred_language.value,
             context=list(context),
             origin=origin,
             skills=skill_library.identifiers(skills),
@@ -840,6 +871,7 @@ class _Claimed:
     major_id: uuid.UUID | None
     dial: str
     shared: bool
+    in_app: bool
     subscription: Subscription
     reservation: Reservation
     checkpoint: RunCheckpoint
@@ -860,7 +892,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
     Under the row lock, in one transaction: a finished run is left alone (§24.3's at-least-once
     delivery); a run another executor is working is left to it; a run whose action was closed by
     someone else is failed rather than run unpaid; a run whose student cancelled while nobody
-    was executing it, or was shut out by an operator (§5.8), is closed as cancelled; and
+    was executing it, or was shut out by an operator (§5.8), or whose Eulen Kit key may no longer
+    have it done (`kit_threads.refused`), is closed as cancelled; and
     anything else is given to this executor, with the state it needs read back — the
     action from the ledger (only the ledger records whether purchased credits pay for it, and
     the charge has to be taken from them there) and its checkpoint.
@@ -881,6 +914,11 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         subscription = await resolve_subscription(session, run.user_id)
         reservation = await reservation_for(session, run.reservation_id)
         checkpoint: RunCheckpoint | None
+        thread = await session.get_one(Thread, run.thread_id)
+        in_app = thread.kit_key_id is None
+        refused = await kit_threads.refused(
+            session, thread, subscription, started=run.status is DeepResearchStatus.RUNNING
+        )
         try:
             checkpoint = RunCheckpoint.from_json(run.checkpoint)
         except UnsupportedCheckpointError:
@@ -919,7 +957,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                     payload=report,
                 )
             ended = ("failed", run.thread_id, run.user_id, notice)
-        elif run.cancel_requested_at is not None or user.is_shut_out:
+        elif run.cancel_requested_at is not None or user.is_shut_out or refused is not None:
             await _close_cancelled(collaborators.credits, session, run, subscription, at=now)
             ended = ("cancelled", run.thread_id, run.user_id, None)
         else:
@@ -937,7 +975,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             if checkpoint.saved_at is not None:
                 lost.append(LedgerLine.occurred_at > checkpoint.saved_at)
             await absorb_lines(session, reservation.id, *lost)
-            thread = await session.get(Thread, run.thread_id)
+            reader = kit_threads.reader_of(thread, user, run.query)
             return _Claimed(
                 run_id=run.id,
                 token=token,
@@ -946,13 +984,15 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 query=run.query,
                 plan=DeepResearchPlan.model_validate(run.plan) if run.plan is not None else None,
                 language=Language(checkpoint.language or user.preferred_language.value),
-                university_id=user.university_id,
-                major_id=user.major_id,
+                university_id=reader.university_id,
+                major_id=reader.major_id,
                 dial=collaborators.client.levels.resolve(checkpoint.dial),
                 # Read as the run starts rather than when it was requested: a report lands
                 # where the thread is *now*, so a thread shared since the request is a
-                # group's report (§16.5).
-                shared=thread is not None and thread.shared_thread_id is not None,
+                # group's report (§16.5). A Kit run whose key may not know its owner reads none of
+                # the owner's material either (§16.7).
+                shared=not thread.draws_on_its_owner,
+                in_app=in_app,
                 subscription=subscription,
                 reservation=reservation,
                 checkpoint=checkpoint,
@@ -972,6 +1012,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         batches=0,
         confidence=0.0,
         message_id=None,
+        in_app=in_app,
     )
     await _notify_origin(collaborators, notice)
     return Outcome(status)
@@ -1058,12 +1099,15 @@ async def announce(
     confidence: float,
     message_id: uuid.UUID | None,
     delivered_in: uuid.UUID | None = None,
+    in_app: bool = True,
 ) -> None:
     """Tell everyone watching how a run ended — on the run's own stream (for the student who
     started it) and on its thread's activity stream (for everyone who shares the thread).
 
     A report `delivered_in` another thread than the one it was asked for in (§16.5.1) ends the
     run for both, and only the thread that holds it is told which message it is.
+
+    `in_app` is false for a run the Eulen Kit asked for (§16.7): the app is told nothing of it.
 
     After the commit that decided it, and never able to fail the run: a stream is a courtesy
     on top of rows that already say the same thing.
@@ -1091,7 +1135,8 @@ async def announce(
             await collaborators.activity.publish(str(delivered_in), progress(message_id))
             message_id = None
         await collaborators.activity.publish(str(thread_id), progress(message_id))
-        await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
+        if in_app:
+            await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
     except Exception:
         logger.warning(
             "A run's ending could not be announced; its row says it",
@@ -2036,6 +2081,7 @@ class _Execution:
             confidence=confidence,
             message_id=message_id,
             delivered_in=delivered_in,
+            in_app=self.claimed.in_app,
         )
 
 

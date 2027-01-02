@@ -1,6 +1,6 @@
 """Observability: structured logging, redaction, error reporting and health (§25).
 
-Not one of §1's eleven functional areas — it is the cross-cutting layer they all emit
+Not one of §1's twelve functional areas — it is the cross-cutting layer they all emit
 through. It holds no domain code and imports from no functional-area package, so the
 dependency direction is one-way: every package may log, and this package knows about
 none of them.

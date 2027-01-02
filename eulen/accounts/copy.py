@@ -417,6 +417,26 @@ WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE: Final = LocalisedText(
 )
 """The same, where overage is for sale."""
 
+KIT_KEY_INVALID: Final = LocalisedText(
+    en="This Eulen Kit key doesn't work. Check that you copied all of it, or create a new one.",
+    ar="مفتاح Eulen Kit هذا لا يعمل. تأكَّد من أنك نسخته كاملًا، أو أنشئ مفتاحًا جديدًا.",
+)
+KIT_KEY_EXPIRED: Final = LocalisedText(
+    en="This Eulen Kit key has expired. Give it a later end date, or create a new one.",
+    ar="انتهت صلاحية مفتاح Eulen Kit هذا. اختر له تاريخ انتهاء لاحقًا، أو أنشئ مفتاحًا جديدًا.",
+)
+KIT_KEY_PAUSED: Final = LocalisedText(
+    en="This key is paused, because your current plan doesn't include Eulen Kit. It works again "
+    "as soon as you're on a plan that does.",
+    ar="هذا المفتاح متوقف مؤقتًا، لأن خطتك الحالية لا تشمل Eulen Kit. وسيعمل من جديد فور "
+    "انتقالك إلى خطة تشمله.",
+)
+KIT_KEY_LIMIT: Final = LocalisedText(
+    en="You have as many working keys as an account can hold. End one you no longer use, then "
+    "create this one.",
+    ar="لديك أكبر عدد من المفاتيح العاملة يمكن لحساب واحد أن يحمله. أنهِ مفتاحًا لم تعد "
+    "تستخدمه، ثم أنشئ هذا المفتاح.",
+)
 NOT_ENTITLED: Final = LocalisedText(
     en="Your plan doesn't include this one. Everything else is still open to you.",
     ar="خطتك الحالية لا تشمل هذه الميزة. وكل ما عداها ما زال متاحًا لك.",

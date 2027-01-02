@@ -123,6 +123,9 @@ class Queue:
     async def get(self, _model: object, identifier: uuid.UUID) -> Any:
         return self.rows.get(identifier)
 
+    async def get_one(self, _model: object, identifier: uuid.UUID) -> Any:
+        return self.rows[identifier]
+
     def add(self, request: TurnRequest) -> None:
         request.id = uuid.uuid4()
         self.requests.append(request)
@@ -167,7 +170,7 @@ class Queue:
 
     # -------------------------------------------------------------------- runner ---
 
-    def level_of(self, _user: User, _subscription: object) -> str:
+    def level_of(self, _user: User, _subscription: object, *, asked: str | None = None) -> str:
         return "medium"
 
     def answer_room(self, _level: str, _at: datetime) -> Decimal:

@@ -98,7 +98,8 @@ class Attachment(Base):
         # §24.3's idempotency key for ingestion, and §32.22's dedupe lookup: "has this student
         # already uploaded these bytes" is one indexed predicate rather than a scan.
         Index("ix_attachments_sha256", "sha256"),
-        # **One attachment per student per file, enforced by the database** (§7.6, §32.22).
+        # **One attachment per student per file in the app, enforced by the database** (§7.6,
+        # §32.22).
         # The same partial-unique idiom `library_items` carries, and for the same reason: the
         # dedupe that decides "has this student already uploaded these bytes" is a read followed
         # by a write, so two simultaneous uploads of one file both read "no" and both insert —
@@ -110,7 +111,18 @@ class Attachment(Base):
             "owner_user_id",
             "sha256",
             unique=True,
-            postgresql_where=sql_text("sha256 IS NOT NULL"),
+            postgresql_where=sql_text("kit_key_id IS NULL"),
+        ),
+        # The same for each Eulen Kit key, whose files are its own (`kit_key_id`).
+        Index(
+            "uq_attachments_kit_key_id_sha256",
+            "kit_key_id",
+            "sha256",
+            unique=True,
+            postgresql_where=sql_text("kit_key_id IS NOT NULL"),
+        ),
+        ForeignKeyConstraint(
+            ["kit_key_id"], ["kit_keys.id"], name="fk_attachments_kit_key_id_kit_keys"
         ),
     )
 
@@ -123,6 +135,14 @@ class Attachment(Base):
     """
 
     owner_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    kit_key_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The student's Eulen Kit key that brought this file, or null for a file of the app (§16.7).
+
+    **It is that key's file and nobody else's.** Whoever uses the key may not be the student, so
+    the key finds, reads and names only files it brought, and the app none of them. The same bytes
+    in the app, or brought by another key, are another row, and this one never says so. The
+    account still stores it, and its export and erasure hold it."""
 
     filename: Mapped[str] = mapped_column(nullable=False)
     """What the student called the file.
@@ -203,6 +223,11 @@ class Attachment(Base):
     worker died, whose job was lost or whose time limit expired, and it needs a terminal state
     rather than a spinner. Written wherever the status is, by the ingestion store — and when a
     picture is read again, whose reading the sweeper ends by it."""
+
+    def in_app_of(self, user_id: uuid.UUID) -> bool:
+        """Whether the app may show this file to `user_id`: their own, and not a file only one of
+        their Eulen Kit keys brought."""
+        return self.owner_user_id == user_id and self.kit_key_id is None
 
     @property
     def shown_unread(self) -> bool:

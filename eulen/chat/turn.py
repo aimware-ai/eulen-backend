@@ -108,7 +108,7 @@ from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.inference import audience, campus, guide
+from eulen.inference import audience, caller, campus, guide
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -767,16 +767,19 @@ class TurnRunner:
         """
         return effort_for(Purpose.CHAT, dial, self._metered.client.levels)
 
-    def level_of(self, user: User, subscription: Subscription) -> str:
+    def level_of(self, user: User, subscription: Subscription, *, asked: str | None = None) -> str:
         """The level `user`'s turn runs at under `subscription`: their stored level, held to what
-        the plan permits now (`entitlements.permitted_level`, §9.5).
+        the plan permits now (`entitlements.permitted_level`, §9.5). `asked` is the level a Kit
+        caller chose for this one answer, in place of the stored one and held to the same plan.
 
         **Decided once, when the turn is admitted.** The conductor
         records it on the `generations` row (`open_turn`), and the worker runs the turn at what
         the row recorded (`compose`), so a stored preference never reaches above the plan and
         nothing that changes after admission changes the level a turn runs at."""
         return permitted_level(
-            entitlements_for(subscription), user.reasoning_default, self._metered.client.levels
+            entitlements_for(subscription),
+            asked or user.reasoning_default,
+            self._metered.client.levels,
         )
 
     # ------------------------------------------------------------------ preparation ---
@@ -1007,6 +1010,7 @@ class TurnRunner:
         label: Callable[[MessageRow], str] | None = None,
         reservation_id: uuid.UUID | None = None,
         course: CourseContext | None = None,
+        instructions: str | None = None,
     ) -> Prepared:
         """Everything the turn reads, gathered once its rows exist, after §8.4's floor check.
 
@@ -1019,6 +1023,12 @@ class TurnRunner:
         the student explicitly scoped (`SourceRequest.shared`), and `situation` tells the
         model whose conversation this is. `label` marks each earlier student message with
         its author, and the current one with the asker's name.
+
+        **Nor does a Kit turn whose key does not have Knows me** (§16.7), and it draws on less:
+        the `user` handed in is then a `stranger` (`kit_threads.reader_of`), which has no name,
+        role, studies or place to put in front of the model. `instructions` are the caller's own,
+        and go with the message (`inference.caller`): behind Eulen's rules, never dropped, and no
+        part of the words that are classified for, embedded or searched.
 
         **What is left of §8.4 here is region A plus the current turn**, the one part that
         depends on neither retrieval nor memory: nothing later can make those fit, so
@@ -1045,7 +1055,7 @@ class TurnRunner:
         never stored (§15.2, §32.50).
         """
         dial = self._metered.client.levels.require(level)
-        shared = thread.shared_thread_id is not None
+        shared = not thread.draws_on_its_owner
 
         async with self._database.session() as session:
             written = await session.get(MessageRow, opened.user_message_id)
@@ -1066,6 +1076,7 @@ class TurnRunner:
         effective_content = content
         if label is not None and situation is not None and situation.asker is not None:
             effective_content = assembly.attributed(effective_content, situation.asker)
+        effective_content = caller.under(instructions, effective_content)
         language = language_of(user)
         await self.ensure_fits(
             user, skill_library.fold(skill_library.worst_case(skills, chat=True), effective_content)
@@ -1111,7 +1122,7 @@ class TurnRunner:
                     previous=asked[-1].content if asked else None,
                     at=moment,
                 )
-                if not shared
+                if thread.shared_thread_id is None
                 else None
             )
             practice = None
@@ -1808,7 +1819,8 @@ class TurnRunner:
                     )
                     record.skills = skill_library.identifiers(applied)
                     prepared = replace(prepared, recalled=await self._recalled(prepared, decision))
-                    assembled = self.assemble(prepared, grounding, applied)
+                    # Off the event loop: a long conversation takes seconds to count.
+                    assembled = await asyncio.to_thread(self.assemble, prepared, grounding, applied)
                     await self._record_preflight(prepared, assembled, grounding, decision)
 
                     # Set once retrieval has run, because the passage count is not knowable

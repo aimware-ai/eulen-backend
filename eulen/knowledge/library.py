@@ -570,7 +570,9 @@ _LIBRARY_ITEMS = table(
 _ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
 _CARRIED = table("message_attachments", column("message_id"), column("attachment_id"))
 _MESSAGES = table("messages", column("id"), column("thread_id"), column("deleted_at"))
-_THREADS = table("threads", column("id"), column("user_id"), column("course_id"))
+_THREADS = table(
+    "threads", column("id"), column("user_id"), column("course_id"), column("kit_key_id")
+)
 """The student's conversations and the files they attached there, by name for the same reason:
 `chat` depends on `knowledge`. An attachment's id is its document's."""
 
@@ -597,6 +599,7 @@ async def _filed_under(
             _MESSAGES.c.deleted_at.is_(None),
             _THREADS.c.user_id == user_id,
             _THREADS.c.course_id == course_id,
+            _THREADS.c.kit_key_id.is_(None),
         )
     )
     return tuple(

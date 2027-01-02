@@ -62,7 +62,7 @@ from eulen.accounts.models import User
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import attachment_context, service, streaming
+from eulen.chat import attachment_context, kit_threads, service, streaming
 from eulen.chat.models import (
     ANSWERED,
     Generation,
@@ -78,7 +78,6 @@ from eulen.chat.models import (
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.schemas import Refusal, TurnRequestResponse, TurnsSnapshot
 from eulen.chat.streaming import (
-    KEEP_ALIVE,
     TERMINAL,
     Event,
     EventKind,
@@ -90,6 +89,7 @@ from eulen.data.engine import Database
 from eulen.data.locks import lock_content_address
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
+from eulen.inference import caller
 from eulen.inference import context as assembly
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope, ScopeKind
@@ -546,12 +546,7 @@ async def submit(
             >= settings.turn_queue_max_pending_per_author
         ):
             raise errors.queue_full()
-        try:
-            await runtime.runner.ensure_fits(
-                user, skill_library.fold(skill_library.worst_case(skills, chat=True), content)
-            )
-        except assembly.ContextTooLargeError as too_large:
-            raise errors.context_too_large() from too_large
+        await require_fit(runtime, user, skills, content)
 
         request = TurnRequest(
             thread_id=thread.id,
@@ -586,6 +581,84 @@ async def submit(
             own_refusal = errors.provider_unavailable()
     await publish_turns(runtime.database, runtime.activity, thread_id)
     return Submitted(request_id=request_id, thread_id=thread_id, refused=own_refusal)
+
+
+async def require_fit(
+    runtime: ChatRuntime, user: User, skills: Sequence[Skill], content: str
+) -> None:
+    """Refuse a message too long to ever be answered, with the most skill text it could carry."""
+    try:
+        await runtime.runner.ensure_fits(
+            user, skill_library.fold(skill_library.worst_case(skills, chat=True), content)
+        )
+    except assembly.ContextTooLargeError as too_large:
+        raise errors.context_too_large() from too_large
+
+
+async def submit_from_kit(
+    runtime: ChatRuntime,
+    *,
+    user: User,
+    opening: kit_threads.Opening,
+    linked: kit_threads.Linked,
+    content: str,
+    attachment_ids: Sequence[uuid.UUID] = (),
+    skills: Sequence[Skill] = (),
+    instructions: str | None = None,
+    level: str | None = None,
+) -> uuid.UUID:
+    """Open a thread for one request of the Eulen Kit and start its turn (§16.7). The
+    submission's id.
+
+    **One transaction**: the thread, the turn and what `linked` records are stored together or not
+    at all, so a request refused for any reason leaves nothing, and a turn that runs is always tied
+    to the request it answers. The turn starts at once or is refused: nothing else is in the
+    thread, and a Kit request never waits (`_advance`).
+
+    `instructions` and `level` are what the caller asked of this one answer: its own instructions,
+    at most `caller.MAX_CHARACTERS`, and a reasoning level in place of the owner's, held to the
+    plan as theirs is. `skills` are already checked, and every file must be the key's own.
+    """
+    if instructions is not None and len(instructions) > caller.MAX_CHARACTERS:
+        raise errors.context_too_large()
+    await require_fit(runtime, user, skills, caller.under(instructions, content))
+    carried = tuple(dict.fromkeys(attachment_ids))
+    admitted: tuple[Subscription, uuid.UUID] | None = None
+    try:
+        async with runtime.database.session() as session:
+            thread = await kit_threads.open_kit_thread(session, opening)
+            await kit_threads.require_own(session, thread, carried)
+            request = TurnRequest(
+                thread_id=thread.id,
+                author_user_id=user.id,
+                kind=TurnRequestKind.SEND,
+                mode=TurnRequestMode.QUEUE,
+                status=TurnRequestStatus.PENDING,
+                content=content,
+                skills=skill_library.identifiers(skills),
+                attachment_ids=[str(identifier) for identifier in carried] or None,
+                instructions=instructions,
+                reasoning_level=level,
+            )
+            session.add(request)
+            await session.flush()
+            started, refusals = await _advance(runtime, session, thread, submitted=request.id)
+            if started is None:
+                raise refusals[request.id]
+            generation = await session.get_one(Generation, started.generation_id)
+            assert generation.reservation_id is not None  # a started turn is an admitted one
+            admitted = await resolve_subscription(session, user.id), generation.reservation_id
+            await linked(session, thread.id, request.id)
+    except BaseException:
+        if admitted is not None:
+            # Admitted in a transaction of its own, for a turn that is not stored.
+            await asyncio.shield(runtime.metered.credits.abandon(*admitted, now=datetime.now(UTC)))
+        raise
+    if not await _dispatch(runtime, started):
+        await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+        await conclude(runtime, started.generation_id, advance=False)
+        raise errors.provider_unavailable()
+    return started.request_id
 
 
 async def _unopened(session: AsyncSession, thread_id: uuid.UUID) -> bool:
@@ -648,6 +721,9 @@ async def _advance(
     **So is having as many actions running as an author may** (§18.5): one of them ends, and the
     sweep starts what waited for it. Only `submitted`, the message being sent by this very call,
     is refused for it, because its author is there to be told.
+
+    **A Kit request never waits for any of these** (§16.7). Its caller is a program that has to be
+    told now, and that decides for itself when to ask again.
     """
     refusals: dict[uuid.UUID, errors.ApiError] = {}
     if await _running(session, thread.id) is not None:
@@ -670,8 +746,9 @@ async def _advance(
             waiting.add(request.author_user_id)
             await session.flush()
             continue
-        if refused.code is errors.ErrorCode.CONSENT_REQUIRED or (
-            refused.code is errors.ErrorCode.TOO_MANY_ACTIONS and request.id != submitted
+        if thread.kit_key_id is None and (
+            refused.code is errors.ErrorCode.CONSENT_REQUIRED
+            or (refused.code is errors.ErrorCode.TOO_MANY_ACTIONS and request.id != submitted)
         ):
             waiting.add(request.author_user_id)
             continue
@@ -700,7 +777,7 @@ async def _start(
     subscription = await resolve_subscription(session, author.id)
     # The level the turn is recorded and sent at: the author's dial, held to the plan they are
     # on now (§9.5), so a stored level above it is never what a turn runs at.
-    level = runtime.runner.level_of(author, subscription)
+    level = runtime.runner.level_of(author, subscription, asked=request.reasoning_level)
     now = datetime.now(UTC)
     if (
         request.resume_at is not None
@@ -712,15 +789,16 @@ async def _start(
     ):
         # Asked before its instant, because a new plan or bought credits let it start sooner.
         return _Waiting(until=request.resume_at)
-    try:
-        await service.postable(
-            session,
-            thread.id,
-            author.id,
-            entitled=entitlements_for(subscription).study_group_membership,
-        )
-    except errors.ApiError as refused:
-        return refused
+    if thread.kit_key_id is None:
+        try:
+            await service.postable(
+                session,
+                thread.id,
+                author.id,
+                entitled=entitlements_for(subscription).study_group_membership,
+            )
+        except errors.ApiError as refused:
+            return refused
 
     parent: Message | None = None
     through: Message | None = None
@@ -751,7 +829,12 @@ async def _start(
         room=runtime.runner.answer_room(level, now),
     )
     if admission.reservation is None:
-        if admission.waits_for_reset and admission.reset_at is not None and author.auto_resume:
+        if (
+            admission.waits_for_reset
+            and admission.reset_at is not None
+            and author.auto_resume
+            and thread.kit_key_id is None
+        ):
             return _Waiting(until=admission.reset_at)
         return refusal_error(admission)
 
@@ -1100,7 +1183,16 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
         if claimed.scalars().first() is None:
             return "not_queued"
         loaded = await _load(session, generation_id)
+        refused = await kit_threads.refused(
+            session, loaded.thread, loaded.subscription, started=False
+        )
         session.expunge_all()
+    if refused is not None:
+        # Asked for with a key that has since been ended, ran out or is paused with its plan.
+        await control.forget()
+        await _close_failed(runtime, generation_id, refused)
+        await conclude(runtime, generation_id)
+        return "refused"
 
     reservation = None
     async with runtime.database.session() as session:
@@ -1185,6 +1277,7 @@ async def _run_within(
                 label=loaded.label,
                 reservation_id=reservation.id,
                 course=loaded.course,
+                instructions=loaded.request.instructions,
             )
             async for _ in runtime.runner.run(
                 prepared,
@@ -1257,6 +1350,8 @@ async def _load(session: AsyncSession, generation_id: uuid.UUID) -> _Loaded:
         raise RuntimeError("A started turn's rows are incomplete.")  # pragma: no cover
     assert assistant.parent_message_id is not None
     subscription = await resolve_subscription(session, author.id)
+    # From here on `author` is who the answer may know it is for, and is charged by its id.
+    author = kit_threads.reader_of(thread, author, request.content)
     university, major = await load_reference_names(
         session, author, arabic=author.preferred_language.value == "ar"
     )
@@ -1431,6 +1526,8 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
     first word has no answer to remember, title from or count as "sent and answered"
     (§17.2), whatever the classification it had already paid for. Follow-up questions (§7.11)
     are written only beneath an answer that finished, and only while `follow_ups_enabled`.
+    None of it runs for an answer given through the Eulen Kit: every one of these jobs writes
+    something the app shows or remembers (§16.7).
     The worker and the sweeper can both arrive here, so only the call that closes the
     submission dispatches any of it.
     """
@@ -1461,8 +1558,10 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
             await session.flush()
         generation = await session.get(Generation, generation_id)
         assistant = await session.get(Message, generation.message_id) if generation else None
+        thread = await session.get_one(Thread, request.thread_id)
         if (
             closing
+            and thread.kit_key_id is None
             and generation is not None
             and assistant is not None
             and was_answered(generation.status, assistant.content)
@@ -1481,9 +1580,7 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
             ):
                 follow_up.append(("generate_follow_ups", str(assistant.id)))
         if advance:
-            thread = await session.get(Thread, request.thread_id)
-            if thread is not None:
-                started, _ = await _advance(runtime, session, thread)
+            started, _ = await _advance(runtime, session, thread)
         thread_id = request.thread_id
 
     await _follow_up(runtime, follow_up)
@@ -1684,15 +1781,15 @@ async def _recorded(runtime: ChatRuntime, generation_id: uuid.UUID) -> Generatio
     return generation
 
 
-async def follow_generation(
+async def generation_events(
     runtime: ChatRuntime,
     generation_id: uuid.UUID,
     *,
     after: str | None,
     reasoning: bool,
     budget: bool,
-) -> AsyncGenerator[str]:
-    """A generation's events as SSE frames, live, from `after` to its end (§7.5).
+) -> AsyncGenerator[Event | None]:
+    """A generation's events, live, from `after` to its end (§7.5); `None` is a silence.
 
     `reasoning` is whether this viewer may see the reasoning trace: always the turn's own
     author; in a shared thread, nobody else (§16.5.1). `budget` is whether this viewer is the
@@ -1715,14 +1812,14 @@ async def follow_generation(
                 if event is None:
                     if generation.status in _ENDED:
                         break
-                    yield KEEP_ALIVE
+                    yield None
                     generation = await _recorded(runtime, generation_id) or generation
                     continue
                 if event.kind is EventKind.REASONING and not reasoning:
                     continue
                 if event.kind is EventKind.BUDGET and not budget:
                     continue
-                yield event.sse()
+                yield event
                 if event.kind in TERMINAL:
                     return
         finally:
@@ -1732,8 +1829,8 @@ async def follow_generation(
             subscription = await resolve_subscription(session, generation.user_id)
         remaining = await remaining_budget(runtime.database, runtime.metered.credits, subscription)
         if remaining is not None:
-            yield remaining.sse()
-    yield _terminal(generation).sse()
+            yield remaining
+    yield _terminal(generation)
 
 
 async def _described_to_author(session: AsyncSession, request: TurnRequest) -> TurnRequestResponse:
@@ -1744,7 +1841,8 @@ async def _described_to_author(session: AsyncSession, request: TurnRequest) -> T
     """
     author = request.author_user_id
     described = await describe(session, request, await position_of(session, request), reader=author)
-    if described.answer_message_id is None:
+    thread = await session.get_one(Thread, request.thread_id)
+    if described.answer_message_id is None or thread.kit_key_id is not None:
         return described
     plan = entitlements_for(await resolve_subscription(session, author))
     try:
@@ -1756,10 +1854,12 @@ async def _described_to_author(session: AsyncSession, request: TurnRequest) -> T
     return described
 
 
-async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncGenerator[str]:
-    """A submission's own stream, for its author (§7.9): `accepted`, then — while it waits
+async def submission_events(
+    runtime: ChatRuntime, request_id: uuid.UUID
+) -> AsyncGenerator[Event | None]:
+    """A submission's own events, for its author (§7.9): `accepted`, then — while it waits
     — its place in the queue and, when its turn starts, `accepted` again, now naming the turn's
-    generation and messages; then its turn's events to their end.
+    generation and messages; then its turn's events to their end. `None` is a silence.
 
     Waits on the thread's activity rather than polling: the latest activity id is read
     before the submission's state, so a change landing in between is never missed.
@@ -1771,7 +1871,7 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
         described = await _described_to_author(session, request)
         thread_id = request.thread_id
     latest = await runtime.activity.latest(str(thread_id))
-    yield streaming.accepted(described.model_dump(mode="json")).sse()
+    yield streaming.accepted(described.model_dump(mode="json"))
 
     shown: tuple[int, datetime | None] | None = None
     activity = runtime.hub.follow(ThreadActivity.key(str(thread_id)), after=latest)
@@ -1786,30 +1886,51 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
                 break
             if position is not None and (position, current.resume_at) != shown:
                 shown = (position, current.resume_at)
-                yield streaming.waiting(position=position, resume_at=current.resume_at).sse()
+                yield streaming.waiting(position=position, resume_at=current.resume_at)
             if await anext(activity) is None:
-                yield KEEP_ALIVE
+                yield None
     finally:
         await activity.aclose()
 
     refusal: Mapping[str, Any] = current.refusal or {}
     if current.status is TurnRequestStatus.WITHDRAWN:
-        yield streaming.withdrawn(code=str(refusal.get("code", WITHDRAWN_BY_AUTHOR))).sse()
+        yield streaming.withdrawn(code=str(refusal.get("code", WITHDRAWN_BY_AUTHOR)))
         return
     if current.status is TurnRequestStatus.REFUSED:
         yield streaming.error(
             str(refusal.get("code", errors.ErrorCode.NOT_FOUND.value)), refusal.get("details")
-        ).sse()
+        )
         return
     assert current.generation_id is not None
     if described.generation_id is None:
         async with runtime.database.session() as session:
             described = await _described_to_author(session, current)
-        yield streaming.accepted(described.model_dump(mode="json")).sse()
-    async for frame in follow_generation(
+        yield streaming.accepted(described.model_dump(mode="json"))
+    turn = generation_events(
         runtime, current.generation_id, after=None, reasoning=True, budget=True
-    ):
-        yield frame
+    )
+    async with contextlib.aclosing(turn):
+        async for event in turn:
+            yield event
+
+
+def follow_generation(
+    runtime: ChatRuntime,
+    generation_id: uuid.UUID,
+    *,
+    after: str | None,
+    reasoning: bool,
+    budget: bool,
+) -> AsyncGenerator[str]:
+    """`generation_events` as the SSE frames the app's clients read."""
+    return streaming.frames(
+        generation_events(runtime, generation_id, after=after, reasoning=reasoning, budget=budget)
+    )
+
+
+def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncGenerator[str]:
+    """`submission_events` as the SSE frames the app's clients read."""
+    return streaming.frames(submission_events(runtime, request_id))
 
 
 __all__ = [
@@ -1830,13 +1951,17 @@ __all__ = [
     "execute",
     "follow_generation",
     "follow_submission",
+    "generation_events",
     "group_view",
     "position_of",
     "publish_turns",
     "request_stop",
+    "require_fit",
     "resume",
     "stop",
+    "submission_events",
     "submit",
+    "submit_from_kit",
     "sweep",
     "sweep_and_reschedule",
     "turns_of",

@@ -1,13 +1,13 @@
 """The directory tree is §1's functional-area boundary, and stays that way.
 
-Phase 1's deliverable here is a boundary, not code: eleven packages, one per functional
+Phase 1's deliverable here is a boundary, not code: twelve packages, one per functional
 area, so a reader can see the architecture in `ls`. That only stays true if something
 checks it — a package added without a decision, or an area quietly folded into
 another, is exactly the drift these assertions exist to catch.
 
 The one package that is neither is the platform-services tier (`EULEN_MODULAR_MONOLITH.md`
 §3.4, D1): the code two or more blocks need and no block owns. It is listed on its own
-below rather than folded into either set, so a thirteenth package still cannot arrive
+below rather than folded into either set, so a further package still cannot arrive
 without a decision. The staff console arrived by one (`SEPARATE_SERVICES`): a separate
 service run from this tree, and no part of the API.
 """
@@ -35,8 +35,9 @@ FUNCTIONAL_AREAS = (
     "billing",
     "security",
     "analytics",
+    "kit",
 )
-"""§1's eleven areas, in §1's order.
+"""§1's twelve areas, in §1's order.
 
 Names follow the architecture wherever it supplies one: `accounts` (§5.2), and `chat`,
 `knowledge`, `agent` and `workspace` from §4.2's schema-domain grouping.
@@ -45,13 +46,13 @@ Names follow the architecture wherever it supplies one: `accounts` (§5.2), and 
 CROSS_CUTTING = ("observability", "data")
 """Packages that are not functional areas.
 
-Two, and each is a layer the eleven areas use rather than one of them. `observability`
+Two, and each is a layer the twelve areas use rather than one of them. `observability`
 is what they all emit through (§25). `data` is what they all store through (§4) —
 Postgres, Redis and object storage, plus §24.4's one scheduling mechanism. Neither holds
 domain code, and the dependency direction for both is one-way, which the `layers` contract
 holds for every module in them, the migrations included (D8).
 
-A third entry is an architecture change, not a convenience: §1's boundary is eleven
+A third entry is an architecture change, not a convenience: §1's boundary is twelve
 functional areas, and anything else claiming to be cross-cutting has to earn it by being
 something every one of them uses.
 """
@@ -61,7 +62,7 @@ PLATFORM_SERVICES = ("services",)
 
 It is the tier between the kernel and the blocks: the code two or more blocks need and no
 block owns. Unlike `observability` and `data` it imports the kernel freely, so it is not
-cross-cutting; unlike the eleven it is not a §1 area. What it may hold is decided by its
+cross-cutting; unlike the twelve it is not a §1 area. What it may hold is decided by its
 admission rule, held by the `layers` contract and by `tests/eulen/test_services.py`.
 """
 
@@ -86,9 +87,9 @@ def _packages() -> set[str]:
     }
 
 
-def test_the_eleven_functional_areas_are_eleven() -> None:
-    assert len(FUNCTIONAL_AREAS) == 11
-    assert len(set(FUNCTIONAL_AREAS)) == 11
+def test_the_twelve_functional_areas_are_twelve() -> None:
+    assert len(FUNCTIONAL_AREAS) == 12
+    assert len(set(FUNCTIONAL_AREAS)) == 12
 
 
 @pytest.mark.parametrize("area", FUNCTIONAL_AREAS)

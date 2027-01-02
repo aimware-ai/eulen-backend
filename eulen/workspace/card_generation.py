@@ -88,7 +88,7 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -108,6 +108,7 @@ from eulen.chat import script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
+from eulen.inference import caller
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, predicted_cost, request_prediction
@@ -344,6 +345,51 @@ async def message_text(
     return message.content, thread
 
 
+@dataclass(frozen=True, slots=True)
+class Composed:
+    """A set as it was written and checked, which nothing has stored yet."""
+
+    generated: GeneratedSet
+    rows: list[cards.NewCard]
+    kind: CardSetKind
+    skills: tuple[Skill, ...]
+    reservation_id: uuid.UUID
+
+
+async def compose[T](
+    *,
+    metered: MeteredInference,
+    subscription: Subscription,
+    material: Material,
+    kind: CardSetKind,
+    count: int,
+    language: Language,
+    audience: Audience | None = None,
+    skills: Sequence[Skill] = (),
+    caller_instructions: str | None = None,
+    request_text: str | None = None,
+    keep: Callable[[Composed], Awaitable[T]],
+) -> T:
+    """The set `generate` would make, handed to `keep` instead of the card list: admitted,
+    written, checked and charged in the same way. What the Eulen Kit gives a program (§16.7), whose
+    cards are its own to keep and no business of the owner's card list. `keep` runs inside the
+    metered action, so a set its caller could not store is not charged for. `caller_instructions`
+    are that program's (`inference.caller`)."""
+    return await _made(
+        metered=metered,
+        subscription=subscription,
+        material=material,
+        kind=kind,
+        count=count,
+        language=language,
+        audience=audience,
+        skills=skills,
+        caller_instructions=caller_instructions,
+        request_text=request_text,
+        store=keep,
+    )
+
+
 async def generate(
     database: Database,
     *,
@@ -385,6 +431,70 @@ async def generate(
     second answer (`cards.create_set`). `origin` is what the set was made from, stored on it so
     the material's own page can list its sets.
     """
+
+    async def store(composed: Composed) -> CardSet:
+        async with database.session() as session:
+            return await cards.create_set(
+                session,
+                owner_user_id,
+                title=composed.generated.title.strip()[:300] or title[:300],
+                kind=composed.kind,
+                created_by=CardSetCreator.GENERATED,
+                skills=skill_library.identifiers(composed.skills),
+                cards=composed.rows,
+                idempotency_key=idempotency_key,
+                source=origin,
+                course_id=course_id,
+            )
+
+    try:
+        return await _made(
+            metered=metered,
+            subscription=subscription,
+            material=material,
+            kind=kind,
+            count=count,
+            language=language,
+            audience=audience,
+            skills=skills,
+            caller_instructions=None,
+            request_text=request_text,
+            store=store,
+        )
+    except cards.DuplicateSetError as lost:
+        # **The lease lapsed and someone else wrote the set under this key.** The write raised
+        # *inside* the action, so `adopt` has already released it: the student is charged nothing
+        # for an artifact that was discarded, and the redundant call is recorded as Eulen's.
+        #
+        # That is the right way round, and it is the whole reason this is not a silent return:
+        # the student asked once and has their set, and the second call exists only because
+        # Eulen's lease (`CLAIM_LEASE`, released in a `finally`) did not survive a
+        # failover or a clock jump. A spend nobody's result reaches is Eulen's, by the same rule
+        # that gives away a released action. The alternative, charging it, is what the
+        # overlapping case did before this: one artifact, two charges, and no record saying so.
+        logger.warning(
+            "A generation lost the write race for its key; its call is Eulen's",
+            extra={"card_set_id": str(lost.existing.id)},
+        )
+        return lost.existing
+
+
+async def _made[T](
+    *,
+    metered: MeteredInference,
+    subscription: Subscription,
+    material: Material,
+    kind: CardSetKind,
+    count: int,
+    language: Language,
+    audience: Audience | None,
+    skills: Sequence[Skill],
+    caller_instructions: str | None,
+    request_text: str | None,
+    store: Callable[[Composed], Awaitable[T]],
+) -> T:
+    """Admit, write and check one set, and hand it to `store` inside the action, so a set that
+    could not be kept is not charged for."""
     source_text = material.text
     if not source_text.strip():
         raise GenerationRefusedError("there is nothing to make cards from.")
@@ -410,6 +520,7 @@ async def generate(
                 levels=levels,
                 audience=audience,
                 skills=following,
+                caller_instructions=caller_instructions,
                 part=Part(number, len(sections), lines) if len(sections) > 1 else None,
             )
             for number, section in enumerate(sections, start=1)
@@ -452,35 +563,9 @@ async def generate(
             )
             # Off the event loop for `Material.evidence`'s reason.
             rows, set_kind = await asyncio.to_thread(rows_for, generated, material, asked=kind)
-            async with database.session() as session:
-                return await cards.create_set(
-                    session,
-                    owner_user_id,
-                    title=generated.title.strip()[:300] or title[:300],
-                    kind=set_kind,
-                    created_by=CardSetCreator.GENERATED,
-                    skills=skill_library.identifiers(applied),
-                    cards=rows,
-                    idempotency_key=idempotency_key,
-                    source=origin,
-                    course_id=course_id,
-                )
-    except cards.DuplicateSetError as lost:
-        # **The lease lapsed and someone else wrote the set under this key.** The write raised
-        # *inside* the action, so `adopt` has already released it: the student is charged nothing
-        # for an artifact that was discarded, and the redundant call is recorded as Eulen's.
-        #
-        # That is the right way round, and it is the whole reason this is not a silent return:
-        # the student asked once and has their set, and the second call exists only because
-        # Eulen's lease (`CLAIM_LEASE`, released in a `finally`) did not survive a
-        # failover or a clock jump. A spend nobody's result reaches is Eulen's, by the same rule
-        # that gives away a released action. The alternative, charging it, is what the
-        # overlapping case did before this: one artifact, two charges, and no record saying so.
-        logger.warning(
-            "A generation lost the write race for its key; its call is Eulen's",
-            extra={"card_set_id": str(lost.existing.id)},
-        )
-        return lost.existing
+            return await store(
+                Composed(generated, rows, set_kind, tuple(applied), admission.reservation.id)
+            )
     except (cards.CardShapeError, GenerationRefusedError) as error:
         raise GenerationRefusedError(str(error)) from error
 
@@ -944,6 +1029,7 @@ def _request(
     skills: Sequence[Skill] = (),
     part: Part | None = None,
     asked: Sequence[str] = (),
+    caller_instructions: str | None = None,
 ) -> InferenceRequest:
     """One structured call asking for a set in §16.3's shape, behind the instructions of the
     skills it follows (`services.skills.fold`). `part` is given where `source` is one section of a
@@ -970,7 +1056,11 @@ def _request(
             WireMessage.user(
                 skill_library.fold(
                     skills,
-                    briefed(audience, "Build a set of cards from the passages below.") + "\n\n"
+                    caller.under(
+                        caller_instructions,
+                        briefed(audience, "Build a set of cards from the passages below."),
+                    )
+                    + "\n\n"
                     f"{_fenced(source)}\n\n"
                     f"{already}"
                     f"{section}"
@@ -1021,11 +1111,13 @@ __all__ = [
     "CLAIM_LEASE",
     "MAX_CARDS",
     "ChosenCards",
+    "Composed",
     "GeneratedCard",
     "GeneratedSet",
     "GenerationRefusedError",
     "TaskCards",
     "TaskDraft",
+    "compose",
     "document_material",
     "generate",
     "generate_on_turn",

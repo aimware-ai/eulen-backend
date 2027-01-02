@@ -25,3 +25,5 @@ class TestSettings(AppSettings):
     environment: ClassVar[Environment] = Environment.TEST
 
     log_level: LogLevel = LogLevel.WARNING
+
+    kit_enabled: bool = True

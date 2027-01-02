@@ -81,9 +81,7 @@ from eulen.knowledge.ingestion.pipeline import (
     Pipeline,
     RouteUnavailableError,
 )
-from eulen.knowledge.ingestion.registry import (
-    IngestionRoute,
-)
+from eulen.knowledge.ingestion.registry import TITLE_CHARACTERS, IngestionRoute
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
@@ -245,6 +243,9 @@ class UploadSubject:
 @dataclass(frozen=True, slots=True)
 class Standing:
     """How an upload stands at the moment its text is written."""
+
+    title: str | None = None
+    """What its file is called by now, or `None` for one that keeps the name it was claimed by."""
 
     removed_at: datetime | None = None
     """When its owner took it out of their Library, so its text is written out of reach too."""
@@ -639,7 +640,6 @@ class UploadIngestor:
         """
         now = datetime.now(UTC)
         language = extraction.language or fallback_language or ""
-        title = subject.title[:200]
         # The running heads and footers too, which no chunk has: some journals print the DOI there.
         # On a thread, as the reading was: what a page holds is its author's to choose.
         stated = await asyncio.to_thread(
@@ -654,6 +654,7 @@ class UploadIngestor:
             standing = await self.store.standing(session, subject.id)
             if standing is None:
                 return None
+            title = (standing.title or subject.title)[:TITLE_CHARACTERS]
             existing = await session.get(CorpusDocument, subject.id)
             if not extraction.document.engine and existing is not None and existing.parse_engine:
                 return replace(

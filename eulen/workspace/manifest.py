@@ -52,7 +52,6 @@ MANIFEST: Final = BlockManifest(
     settings=frozenset(
         {
             "diagram_render_rate_limit_per_hour",
-            "document_content_max_bytes",
             "export_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",
             "mendeley_client_id",

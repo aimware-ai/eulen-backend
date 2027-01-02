@@ -71,6 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Course, Language
+from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
@@ -280,7 +281,7 @@ async def _topics(
         select(Thread.title)
         .join(Message, Message.thread_id == Thread.id)
         .where(func.coalesce(Message.author_user_id, Thread.user_id) == user_id)
-        .where(Thread.title.is_not(None))
+        .where(Thread.title.is_not(None), chat_service.in_app())
         .where(Message.deleted_at.is_(None))
         .where(Message.created_at >= since)
         .where(Message.created_at < until)
@@ -314,7 +315,7 @@ async def _courses(
                 select(Thread.course_id)
                 .join(Message, Message.thread_id == Thread.id)
                 .where(func.coalesce(Message.author_user_id, Thread.user_id) == user_id)
-                .where(Thread.course_id.is_not(None))
+                .where(Thread.course_id.is_not(None), chat_service.in_app())
                 .where(Message.deleted_at.is_(None))
                 .where(Message.created_at >= since)
                 .where(Message.created_at < until)

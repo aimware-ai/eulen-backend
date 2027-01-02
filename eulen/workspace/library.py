@@ -515,6 +515,8 @@ class NotBookmarkableError(ValueError):
 async def _bookmarkable(
     session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
 ) -> CorpusDocument:
+    """The document, if this student may point at it. A file one of their Eulen Kit keys brought is
+    as absent here as everywhere else in the app (`Attachment.kit_key_id`)."""
     document = await session.get(CorpusDocument, document_id)
     if document is None:
         raise errors.not_found()
@@ -525,6 +527,9 @@ async def _bookmarkable(
         raise errors.not_found()
     if document.owner_user_id is not None and document.owner_user_id != owner_user_id:
         raise NotBookmarkableError(str(document_id))
+    brought = await session.get(Attachment, document_id)
+    if brought is not None and brought.kit_key_id is not None:
+        raise errors.not_found()
     return document
 
 
@@ -1020,6 +1025,7 @@ async def openable_files(
             .where(
                 Attachment.id.in_(remaining),
                 Attachment.owner_user_id == viewer_id,
+                Attachment.kit_key_id.is_(None),
                 Attachment.ingest_status == IngestStatus.READY,
                 *_live_document(viewer_id),
             )

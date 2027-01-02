@@ -154,6 +154,10 @@ def count_text(text: str) -> int:
 
     Every consumer reads this function — the context budget (§8.1), every cost bound and
     `corpus_chunks.token_count` — so a chunk's stored cost and the budget that spends it agree.
+
+    **Counted as a batch of one**, because only a batch gives up the interpreter's lock while it
+    is counted. `encode` holds it, so a long text counted on a worker thread stopped the event
+    loop all the same.
     """
     if not text:
         return 0
@@ -164,7 +168,7 @@ def count_text(text: str) -> int:
             # A lone surrogate (a JSON body can decode to one) has no UTF-8 form, and the
             # tokenizer takes only text that has: it is counted as the replacement character.
             text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-    return len(_tokenizer().encode(text, add_special_tokens=False).ids)
+    return len(_tokenizer().encode_batch_fast([text], add_special_tokens=False)[0].ids)
 
 
 FRAMING_KEYS: Final[frozenset[str]] = frozenset({"role", "tool_call_id", "prefix"})

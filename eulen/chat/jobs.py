@@ -232,6 +232,8 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         thread = await session.get(Thread, message.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
             return "missing"
+        if thread.kit_key_id is not None:
+            return "not_a_candidate"
         user_id = service.author_of(message, thread)
         if not await claim(session, turn_id, lifecycle.now()):
             return "already_extracted"
@@ -538,6 +540,8 @@ async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
         thread = await session.get(Thread, answer.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
             return "missing"
+        if thread.kit_key_id is not None:
+            return "not_a_candidate"
         path = await service.lineage(session, answer)
         shown = work.numbered(path)
         latest = await work.latest_on(session, thread.id, [row.id for row in path])
@@ -641,7 +645,7 @@ async def generate_title(ctx: dict[str, Any], message_id: str) -> str:
         if answer is None:
             return "skipped"
         thread = await session.get(Thread, answer.thread_id)
-        if thread is None or thread.title_generated:
+        if thread is None or thread.title_generated or thread.kit_key_id is not None:
             return "skipped"
         path = await service.lineage(session, answer)
         generation = await _generation_of(session, answer.id)
@@ -743,6 +747,8 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
         written = answer.content
         student = generation.user_id
         thread = await session.get(Thread, answer.thread_id)
+        if thread is not None and thread.kit_key_id is not None:
+            return "not_a_candidate"
         private = thread is not None and thread.shared_thread_id is None
         asker = await session.get(User, student) if private else None
         role = asker.role if asker is not None else None

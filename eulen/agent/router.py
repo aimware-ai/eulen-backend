@@ -41,28 +41,22 @@ from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import PresenceMode, ProfilePicture, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.schemas import PictureResponse
-from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import (
-    council,
+    asking,
     council_trail,
-    deep_research,
     presence,
-    runs,
+    queries,
     study_groups,
     tasks,
     trail,
 )
 from eulen.agent import pictures as group_pictures
 from eulen.agent.council_trail import CouncilTrailResponse
-from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
-    CouncilSession,
     CouncilStatus,
     CouncilTake,
-    DeepResearchRun,
     DeepResearchStatus,
-    DeepResearchStopReason,
     GroupRole,
     ScheduledTask,
     StudyGroup,
@@ -126,18 +120,13 @@ from eulen.chat.schemas import (
 from eulen.chat.streaming import (
     KEEP_ALIVE,
     SSE_HEADERS,
-    TERMINAL,
-    Event,
     EventKind,
     EventStreamResponse,
-    GenerationStream,
     council_progress,
-    done,
     ended_when_unreadable,
-    error,
+    frames,
     research_progress,
     resume_cursor,
-    stopped,
     while_admitted,
 )
 from eulen.data.base import shown, unknown_label
@@ -178,23 +167,17 @@ async def start_deep_research(
             principal.user_id,
             entitled=principal.entitlements.capabilities.study_group_membership,
         )
-        run = await deep_research.start(
-            session,
-            user=principal.user,
-            subscription=principal.entitlements.subscription,
-            thread_id=thread.id,
-            query=body.query,
-            confirmed=body.confirmed,
-            credit_service=runtime.credits,
-            client=runtime.client,
-            settings=runtime.settings,
-            idempotency_key=idempotency_key,
-            skills=skill_library.checked(body.skills),
-        )
-        run_id = run.id
-    if not await _dispatch(runtime, RUN_DEEP_RESEARCH, run_id):
-        await _abandon_deep_research(runtime, run_id, principal.entitlements.subscription)
-        raise errors.provider_unavailable()
+        target = thread.id
+    run_id = await asking.research(
+        runtime,
+        user=principal.user,
+        subscription=principal.entitlements.subscription,
+        thread_id=target,
+        query=body.query,
+        confirmed=body.confirmed,
+        idempotency_key=idempotency_key,
+        skills=skill_library.checked(body.skills),
+    )
     described = await _deep_research_response(runtime.database, run_id, principal.user_id)
     await _announce_working(runtime, described)
     return described
@@ -252,20 +235,26 @@ async def get_deep_research_trail(
     steps at the defaults), so it is never paged."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is None or run.user_id != principal.user_id:
-            raise errors.not_found()
-        return await trail.snapshot(session, run)
+        return await trail.snapshot(
+            session, await queries.shown_run(session, run_id, principal.user_id)
+        )
 
 
 async def _deep_research_response(
     database: Database, run_id: uuid.UUID, user_id: uuid.UUID
 ) -> DeepResearchResponse:
     async with database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is None or run.user_id != user_id:
-            raise errors.not_found()
-        return await describe_run(session, run)
+        return await describe_run(session, await queries.shown_run(session, run_id, user_id))
+
+
+async def _shown_run(database: Database, run_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    async with database.session() as session:
+        await queries.shown_run(session, run_id, user_id)
+
+
+async def _shown_session(database: Database, session_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    async with database.session() as session:
+        await queries.shown_session(session, session_id, user_id)
 
 
 @router.post("/deep-research/{run_id}/cancel", summary="Cancel a Deep Research run")
@@ -287,26 +276,13 @@ async def cancel_deep_research(
     for a run that never started (§18.5: a cancelled operation never leaves a student charged
     for work not done)."""
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
-        if run is None or run.user_id != principal.user_id:
-            raise errors.not_found()
-        closed = await deep_research.request_cancel(
-            runtime.credits, session, run, principal.entitlements.subscription
-        )
-        thread_id, batches = run.thread_id, run.batches_completed
-        confidence = float(run.confidence or 0)
-    if closed:
-        await deep_research.announce(
-            runtime,
-            run_id,
-            thread_id,
-            principal.user_id,
-            "cancelled",
-            batches=batches,
-            confidence=confidence,
-            message_id=None,
-        )
+    await _shown_run(runtime.database, run_id, principal.user_id)
+    await asking.cancel_research(
+        runtime,
+        run_id,
+        user_id=principal.user_id,
+        subscription=principal.entitlements.subscription,
+    )
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
@@ -318,42 +294,6 @@ def _admitted(runtime: AgentRuntime, user_id: uuid.UUID) -> Callable[[], Awaitab
             return await account_standing.admitted(session, user_id)
 
     return ask
-
-
-async def _follow_run(
-    runtime: AgentRuntime,
-    run_id: uuid.UUID,
-    after: str | None,
-    ending: Callable[[], Awaitable[Event | None]],
-) -> AsyncGenerator[str]:
-    """A long job's events as SSE frames, live, from `after` to its end (§7.5).
-
-    The mechanism a chat turn's reattachment uses (`conductor.follow_generation`), over the
-    stream a run publishes to under its own id. A run whose buffer has expired is told by its
-    recorded outcome, so a late reattachment still ends."""
-    assert runtime.hub is not None
-    if not await runtime.stream.exists(str(run_id)):
-        terminal = await ending()
-        if terminal is not None:
-            yield terminal.sse()
-            return
-    events = runtime.hub.follow(GenerationStream.key(str(run_id)), after=after)
-    try:
-        async for event in events:
-            if event is None:
-                # A worker can commit its outcome and lose the Redis terminal publish.
-                # A surviving progress buffer must not leave its follower waiting forever.
-                terminal = await ending()
-                if terminal is not None:
-                    yield terminal.sse()
-                    return
-                yield KEEP_ALIVE
-                continue
-            yield event.sse()
-            if event.kind in TERMINAL:
-                return
-    finally:
-        await events.aclose()
 
 
 @router.get(
@@ -374,103 +314,16 @@ async def follow_deep_research(
     its progress on `GET /v1/threads/{id}/activity`. A page opening on a run that has already
     started reads `GET /v1/deep-research/{id}/trail` and follows this from its beginning."""
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is None or run.user_id != principal.user_id:
-            raise errors.not_found()
-
-    async def ending() -> Event | None:
-        async with runtime.database.session() as session:
-            found = await session.get(DeepResearchRun, run_id)
-        if found is None:
-            return None
-        if found.status is DeepResearchStatus.COMPLETED and found.message_id is not None:
-            return done(message_id=str(found.message_id))
-        if found.status is DeepResearchStatus.CANCELLED:
-            return stopped(message_id="", by=str(found.user_id))
-        if found.status is DeepResearchStatus.FAILED:
-            return error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-        return None
-
+    await _shown_run(runtime.database, run_id, principal.user_id)
     return EventStreamResponse(
         ended_when_unreadable(
             while_admitted(
-                _follow_run(runtime, run_id, resume_cursor(last_event_id), ending),
+                frames(asking.research_events(runtime, run_id, after=resume_cursor(last_event_id))),
                 _admitted(runtime, principal.user_id),
             )
         ),
         headers=SSE_HEADERS,
     )
-
-
-async def _dispatch(runtime: AgentRuntime, job: str, target_id: uuid.UUID) -> bool:
-    """Hand one admitted run to the long-running queue, and say whether it arrived.
-
-    Unlike an attachment, a queued Deep Research run or Council session is **an action the
-    student is waiting on**. A run no worker will ever pick up counts as running until the
-    sweep closes it and never answers, so a request whose dispatch failed does not leave it
-    pending the way an upload is — the caller closes the run and releases its action, and the
-    student is told to try again. (A run a *scheduled task* launched is different: nobody is
-    waiting on a response there, so it stays queued and the recovery sweep dispatches it.)
-    """
-    if runtime.queue_of is None:
-        logger.warning("No job queue is configured; the run cannot be dispatched")
-        return False
-    return await runs.dispatch(runtime.queue, runtime.queue_of, job, target_id)
-
-
-async def _release_unstarted(
-    runtime: AgentRuntime,
-    session: AsyncSession,
-    reservation_id: uuid.UUID | None,
-    subscription: Subscription,
-) -> None:
-    """Release an action whose work never started: nothing is charged for it (§18.5)."""
-    if reservation_id is None:
-        return
-    await runtime.credits.release_by_id(
-        session,
-        subscription,
-        reservation_id=reservation_id,
-        at=datetime.now(UTC),
-    )
-
-
-async def _close_unstarted(
-    runtime: AgentRuntime,
-    session: AsyncSession,
-    run: DeepResearchRun,
-    subscription: Subscription,
-    *,
-    status: DeepResearchStatus,
-    stop_reason: DeepResearchStopReason,
-) -> None:
-    run.status = status
-    run.stop_reason = stop_reason
-    run.finished_at = datetime.now(UTC)
-    await _release_unstarted(runtime, session, run.reservation_id, subscription)
-
-
-async def _abandon_deep_research(
-    runtime: AgentRuntime, run_id: uuid.UUID, subscription: Subscription
-) -> None:
-    """Close a run the broker never received, and release its action.
-
-    Only while it is still `queued`: a dispatch that timed out may nonetheless have
-    arrived, and a worker that already moved the run to `running` owns its settlement.
-    """
-    async with runtime.database.session() as session:
-        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
-        if run is not None and run.status is DeepResearchStatus.QUEUED:
-            await _close_unstarted(
-                runtime,
-                session,
-                run,
-                subscription,
-                status=DeepResearchStatus.FAILED,
-                stop_reason=DeepResearchStopReason.FAILED,
-            )
-            await session.flush()
 
 
 # ----------------------------------------------------------------------------- Council ---
@@ -502,21 +355,16 @@ async def start_council(
             principal.user_id,
             entitled=principal.entitlements.capabilities.study_group_membership,
         )
-        session_row = await council.start(
-            session,
-            user=principal.user,
-            subscription=principal.entitlements.subscription,
-            thread_id=thread.id,
-            question=body.question,
-            credit_service=runtime.credits,
-            client=runtime.client,
-            idempotency_key=idempotency_key,
-            skills=skill_library.checked(body.skills),
-        )
-        session_id = session_row.id
-    if not await _dispatch(runtime, RUN_COUNCIL, session_id):
-        await _abandon_council(runtime, session_id, principal.entitlements.subscription)
-        raise errors.provider_unavailable()
+        target = thread.id
+    session_id = await asking.council(
+        runtime,
+        user=principal.user,
+        subscription=principal.entitlements.subscription,
+        thread_id=target,
+        question=body.question,
+        idempotency_key=idempotency_key,
+        skills=skill_library.checked(body.skills),
+    )
     described = await _council_response(
         runtime.database,
         session_id,
@@ -544,19 +392,6 @@ async def _announce_convening(runtime: AgentRuntime, convened: CouncilResponse) 
             exc_info=True,
             extra={"council_session_id": str(convened.id)},
         )
-
-
-async def _abandon_council(
-    runtime: AgentRuntime, session_id: uuid.UUID, subscription: Subscription
-) -> None:
-    """`_abandon_deep_research`'s counterpart, for the same reason and under the same lock."""
-    async with runtime.database.session() as session:
-        found = await session.get(CouncilSession, session_id, with_for_update=True)
-        if found is not None and found.status is CouncilStatus.QUEUED:
-            found.status = CouncilStatus.FAILED
-            found.finished_at = datetime.now(UTC)
-            await _release_unstarted(runtime, session, found.reservation_id, subscription)
-            await session.flush()
 
 
 @router.get("/council/sessions/{session_id}", summary="Read a Council session")
@@ -588,10 +423,9 @@ async def get_council_trail(
     paged."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        found = await session.get(CouncilSession, session_id)
-        if found is None or found.user_id != principal.user_id:
-            raise errors.not_found()
-        return await council_trail.snapshot(session, found)
+        return await council_trail.snapshot(
+            session, await queries.shown_session(session, session_id, principal.user_id)
+        )
 
 
 async def _council_response(
@@ -602,9 +436,7 @@ async def _council_response(
     diagram_max_characters: int,
 ) -> CouncilResponse:
     async with database.session() as session:
-        found = await session.get(CouncilSession, session_id)
-        if found is None or found.user_id != user_id:
-            raise errors.not_found()
+        found = await queries.shown_session(session, session_id, user_id)
         # Where the answer is, which is where the session was asked unless its student has since
         # lost access to that thread — then it is their own copy (§16.5.1), as `describe_run`
         # says of a Deep Research report.
@@ -657,16 +489,13 @@ async def cancel_council(
     and settles what it did, and a session no worker holds is closed here — and announced, on
     its stream and its thread's, as the worker would have."""
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        found = await session.get(CouncilSession, session_id, with_for_update=True)
-        if found is None or found.user_id != principal.user_id:
-            raise errors.not_found()
-        closed = await council.request_cancel(
-            runtime.credits, session, found, principal.entitlements.subscription
-        )
-        thread_id = found.thread_id
-    if closed:
-        await council.announce(runtime, session_id, thread_id, principal.user_id, "cancelled")
+    await _shown_session(runtime.database, session_id, principal.user_id)
+    await asking.cancel_council(
+        runtime,
+        session_id,
+        user_id=principal.user_id,
+        subscription=principal.entitlements.subscription,
+    )
     return await _council_response(
         runtime.database,
         session_id,
@@ -693,30 +522,13 @@ async def follow_council(
     has already started reads `GET /v1/council/sessions/{id}/trail` and follows this from its
     beginning."""
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        found = await session.get(CouncilSession, session_id)
-        if found is None or found.user_id != principal.user_id:
-            raise errors.not_found()
-
-    async def ending() -> Event | None:
-        async with runtime.database.session() as session:
-            row = await session.get(CouncilSession, session_id)
-        if row is None:
-            return None
-        if row.status is CouncilStatus.COMPLETED:
-            # Only a session the previous release completed after migration 0088 ran has no
-            # message to name; it has ended all the same.
-            return done(message_id=str(row.message_id) if row.message_id is not None else "")
-        if row.status is CouncilStatus.CANCELLED:
-            return stopped(message_id="", by=str(row.user_id))
-        if row.status is CouncilStatus.FAILED:
-            return error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-        return None
-
+    await _shown_session(runtime.database, session_id, principal.user_id)
     return EventStreamResponse(
         ended_when_unreadable(
             while_admitted(
-                _follow_run(runtime, session_id, resume_cursor(last_event_id), ending),
+                frames(
+                    asking.council_events(runtime, session_id, after=resume_cursor(last_event_id))
+                ),
                 _admitted(runtime, principal.user_id),
             )
         ),

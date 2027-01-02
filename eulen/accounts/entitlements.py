@@ -154,6 +154,10 @@ class TierEntitlements:
     and it is listed rather than assumed so that a future edit setting it `False` on
     Idle is a visible contradiction rather than a quiet one."""
 
+    kit: bool
+    """The Eulen Kit (§16.7): keys that let the owner's own programs use Eulen, on every paid plan
+    and never on Idle (founder, 2027-01-02). What a key may then ask for is the rest of this row."""
+
 
 MATRIX: Final[dict[Tier, TierEntitlements]] = {
     Tier.IDLE: TierEntitlements(
@@ -173,6 +177,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         card_sets=True,
         grounded_retrieval=True,
+        kit=False,
     ),
     Tier.PLUS: TierEntitlements(
         tier=Tier.PLUS,
@@ -191,6 +196,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         card_sets=True,
         grounded_retrieval=True,
+        kit=True,
     ),
     # The middle plan: Plus's capabilities with about twice its usage and twice its Deep Research.
     # Everything that a third plan was added to protect stays on Max.
@@ -211,6 +217,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         card_sets=True,
         grounded_retrieval=True,
+        kit=True,
     ),
     Tier.MAX: TierEntitlements(
         tier=Tier.MAX,
@@ -233,6 +240,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         card_sets=True,
         grounded_retrieval=True,
+        kit=True,
     ),
 }
 """`EULEN_UX_BLUEPRINT.md` §10.2's entitlement matrix, one row per tier."""

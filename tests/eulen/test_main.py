@@ -57,6 +57,22 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # Platform probes, outside `/v1` because a load balancer is not a client (§25.5).
         "/health",
         "/health/ready",
+        # The Eulen Kit (§16.7): the surface programs use with a key, and the keys a person manages.
+        "/kit/v1/chat/completions",
+        "/kit/v1/files",
+        "/kit/v1/files/{identifier}",
+        "/kit/v1/messages",
+        "/kit/v1/messages/count_tokens",
+        "/kit/v1/models",
+        "/kit/v1/models/{model}",
+        "/kit/v1/responses",
+        "/kit/v1/responses/{response_id}",
+        "/kit/v1/responses/{response_id}/cancel",
+        "/kit/v1/responses/{response_id}/input_items",
+        "/kit/v1/skills",
+        "/v1/kit/keys",
+        "/v1/kit/keys/{key_id}",
+        "/v1/kit/usage",
         # Phase 3 — §26.2's Session area (§5.3–§5.6, §4.6).
         "/v1/me",
         "/v1/me/profile",

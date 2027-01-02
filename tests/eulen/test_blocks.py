@@ -449,7 +449,7 @@ def test_the_manifest_kinds_are_three_and_every_one_is_registered() -> None:
 def test_the_registry_is_the_kernel_then_the_tier_then_the_features() -> None:
     """§5.2's order, and the kind semantics behind it: the fixed kernel first and once, the tier
     every block may reach next and once, then §1's blocks in mount order. A `PLATFORM` manifest
-    anywhere else, or a package claiming `FEATURE` that is not one of §1's eleven, is the tier
+    anywhere else, or a package claiming `FEATURE` that is not one of §1's twelve, is the tier
     being used as an escape hatch."""
     names = [manifest.name for manifest in MANIFESTS]
     kinds = [manifest.kind for manifest in MANIFESTS]

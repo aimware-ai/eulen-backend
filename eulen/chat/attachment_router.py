@@ -262,6 +262,18 @@ async def create_attachment(
     ingestion. §26.3 asks for idempotency on every mutating, cost-incurring endpoint; here the
     request body already carries a natural one.
     """
+    return await open_upload(request, principal, body)
+
+
+async def open_upload(
+    request: Request,
+    principal: Principal,
+    body: AttachmentRequest,
+    *,
+    kit_key_id: uuid.UUID | None = None,
+) -> AttachmentResponse:
+    """`create_attachment`, for whichever surface the file came through: the Eulen Kit names the key
+    that brought it, and the file is then that key's own (`Attachment.kit_key_id`)."""
     runtime = runtime_of(request)
     accounts = accounts_runtime_of(request)
 
@@ -274,7 +286,7 @@ async def create_attachment(
 
     digest = body.sha256.casefold()
     async with runtime.database.session() as session:
-        answer = await _answered(session, principal.user_id, digest)
+        answer = await _answered(session, principal.user_id, digest, kit_key_id)
     if answer is not None:
         return await _awaiting(request, answer)
 
@@ -288,11 +300,11 @@ async def create_attachment(
         )
 
     try:
-        return await _open_reading(request, principal, body, entry, digest)
+        return await _open_reading(request, principal, body, entry, digest, kit_key_id)
     except errors.ApiError:
         # A picture shown without its text needs no reading to be sent and shown again.
         async with runtime.database.session() as session:
-            attachment = await _existing(session, principal.user_id, digest)
+            attachment = await _existing(session, principal.user_id, digest, kit_key_id)
             if attachment is None or not attachment.shown_unread:
                 raise
             return _response(attachment)
@@ -304,6 +316,7 @@ async def _open_reading(
     body: AttachmentRequest,
     entry: AcceptedType,
     digest: str,
+    kit_key_id: uuid.UUID | None,
 ) -> AttachmentResponse:
     """Admit the reading of one upload and hand it to a worker (§18.5)."""
     runtime = runtime_of(request)
@@ -313,14 +326,15 @@ async def _open_reading(
         async with runtime.database.session() as session:
             # Asked again: a request for the same bytes may have committed since the read above,
             # and the answer then is its row, not a second reading of a file the student has.
-            answer = await _answered(session, principal.user_id, digest)
+            answer = await _answered(session, principal.user_id, digest, kit_key_id)
             unread = answer is None
             if answer is None:
-                attachment = await _existing(session, principal.user_id, digest)
+                attachment = await _existing(session, principal.user_id, digest, kit_key_id)
                 if attachment is None:
                     attachment = Attachment(
                         id=uuid.uuid4(),
                         owner_user_id=principal.user_id,
+                        kit_key_id=kit_key_id,
                         filename=body.filename,
                         storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
                         mime=entry.mime,
@@ -388,7 +402,7 @@ async def read_attachment(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         attachment = await session.get(Attachment, attachment_id)
-        if attachment is None or attachment.owner_user_id != principal.user_id:
+        if attachment is None or not attachment.in_app_of(principal.user_id):
             raise errors.not_found()
         session.expunge_all()
 
@@ -420,7 +434,7 @@ async def read_attachment_references(
     references = attachment_references()
     async with runtime.database.session() as session:
         attachment = await session.get(Attachment, attachment_id)
-        if attachment is None or attachment.owner_user_id != principal.user_id:
+        if attachment is None or not attachment.in_app_of(principal.user_id):
             raise errors.not_found()
         entries = await references.stored(session, attachment_id)
     if not entries:
@@ -429,7 +443,7 @@ async def read_attachment_references(
 
 
 async def _answered(
-    session: AsyncSession, user_id: uuid.UUID, digest: str
+    session: AsyncSession, user_id: uuid.UUID, digest: str, kit_key_id: uuid.UUID | None
 ) -> AttachmentResponse | None:
     """The answer this student's row for these bytes already is, or `None` where the file is to be
     read: there is no row, its last reading failed, or it is a picture shown without its text that
@@ -446,7 +460,7 @@ async def _answered(
     requests for one file must not both read it before either writes.
     """
     await lock_content_address(session, str(user_id), digest)
-    existing = await _existing(session, user_id, digest)
+    existing = await _existing(session, user_id, digest, kit_key_id)
     if existing is None or existing.ingest_status is IngestStatus.FAILED:
         return None
     if existing.shown_unread and not existing.being_read_again:
@@ -467,12 +481,19 @@ async def _awaiting(request: Request, answer: AttachmentResponse) -> AttachmentR
     return answer.model_copy(update={"upload": upload})
 
 
-async def _existing(session: AsyncSession, user_id: uuid.UUID, digest: str) -> Attachment | None:
+async def _existing(
+    session: AsyncSession, user_id: uuid.UUID, digest: str, kit_key_id: uuid.UUID | None
+) -> Attachment | None:
     """This student's own row for these exact bytes, if there is one (§32.22), locked so that a job
-    ending or taking it is seen for what it came to."""
+    ending or taking it is seen for what it came to. In the app, or among the files of the one Eulen
+    Kit key named: whoever holds a key is not told what the student has uploaded elsewhere."""
     found = await session.execute(
         select(Attachment)
-        .where(Attachment.owner_user_id == user_id, Attachment.sha256 == digest)
+        .where(
+            Attachment.owner_user_id == user_id,
+            Attachment.sha256 == digest,
+            Attachment.kit_key_id.is_not_distinct_from(kit_key_id),
+        )
         .order_by(Attachment.created_at.desc())
         .limit(1)
         .with_for_update(key_share=True)

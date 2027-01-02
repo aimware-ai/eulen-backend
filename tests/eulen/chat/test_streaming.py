@@ -274,6 +274,34 @@ async def test_a_follower_receives_what_was_already_there_and_what_arrives(
     assert [event.data.get("text") for event in first + rest][:2] == ["an", "swer"]
 
 
+async def test_one_who_joins_while_a_read_waits_misses_nothing_written_before(
+    redis: RedisConnection, generation_id: str
+) -> None:
+    """The read in flight began where the first follower stood. What it brings is not the next
+    thing for one who has read nothing: a resumed answer would begin in its middle."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=2000)
+    key = GenerationStream.key(generation_id)
+    await stream.publish(generation_id, streaming.delta("an"))
+    first, second = hub.follow(key, after=None), hub.follow(key, after=None)
+    try:
+        await _take(first, 1)
+        await asyncio.sleep(0.2)
+        joining = asyncio.create_task(_take(second, 3))
+        await asyncio.sleep(0.2)
+        await stream.publish(generation_id, streaming.delta("swer"))
+        await stream.publish(generation_id, streaming.done(message_id="m"))
+        [next_for_first] = await _take(first, 1)
+        found = await joining
+    finally:
+        await first.aclose()
+        await second.aclose()
+        await hub.close()
+
+    assert next_for_first.data["text"] == "swer"
+    assert [event.data.get("text") for event in found] == ["an", "swer", None]
+
+
 async def test_two_followers_of_one_stream_each_keep_their_own_place(
     redis: RedisConnection, generation_id: str
 ) -> None:

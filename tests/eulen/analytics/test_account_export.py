@@ -107,6 +107,9 @@ EXPECTED_TABLES = {
     # operators did to them.
     "profile_pictures",
     "picture_moderations",
+    # Its Eulen Kit keys, without what would use one, and what they asked for.
+    "kit_keys",
+    "kit_requests",
     # The exam dates it saved.
     "exams",
     "subscriptions",

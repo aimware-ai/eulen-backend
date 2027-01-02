@@ -30,3 +30,5 @@ class LocalSettings(AppSettings):
     environment: ClassVar[Environment] = Environment.LOCAL
 
     log_level: LogLevel = LogLevel.DEBUG
+
+    kit_enabled: bool = True

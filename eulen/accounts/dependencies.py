@@ -524,7 +524,7 @@ async def _reconcile(runtime: AccountsRuntime, user: User, identity: VerifiedIde
         return held
 
 
-async def _count_request(
+async def count_request(
     runtime: AccountsRuntime, *parts: str, limit: int, window: timedelta, label: str
 ) -> None:
     """Count one request against `parts`' window, or refuse it with a bare `429` (§6.4).
@@ -627,7 +627,7 @@ async def _resolve_principal(
         logger.info("Bearer token rejected", extra={"rejection_reason": error.reason})
         raise errors.unauthenticated() from error
 
-    await _count_request(
+    await count_request(
         runtime,
         "principal",
         identity.provider,
@@ -653,6 +653,30 @@ async def _resolve_principal(
         # this request in the ordinary case, and the fetch itself never runs on it.
         user = await pictures.offer_provider_picture(runtime.database, user, identity.picture_url)
 
+    return await admitted(
+        request,
+        runtime,
+        user,
+        admit_deleted=admit_deleted,
+        admit_shut_out=admit_shut_out,
+        needs_consent=needs_consent,
+    )
+
+
+async def admitted(
+    request: Request,
+    runtime: AccountsRuntime,
+    user: User,
+    *,
+    admit_deleted: bool = False,
+    admit_shut_out: bool = False,
+    needs_consent: bool = False,
+) -> Principal:
+    """`user` as a principal, or the refusal its account's standing calls for.
+
+    Everything the boundary asks once it knows who is calling, whichever credential said so: a
+    session's token here, or a key of the Eulen Kit (`accounts.kit_keys`).
+    """
     # Stashed before any further refusal, so an error raised from here on is rendered in
     # the student's own language rather than falling back to `Accept-Language` (§22.1).
     setattr(request.state, errors.REQUEST_LANGUAGE_ATTRIBUTE, user.preferred_language)
@@ -759,7 +783,7 @@ async def enforce_workload_limit(
     number lives in one place (`config.base`).
     """
     runtime = runtime_of(request)
-    await _count_request(
+    await count_request(
         runtime,
         "workload",
         action,

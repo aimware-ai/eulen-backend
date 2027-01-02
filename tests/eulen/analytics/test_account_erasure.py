@@ -96,6 +96,8 @@ def _value(column: sa.Column[Any]) -> Any:
         return Decimal(1)
     if isinstance(kind, sa.Integer):
         return 1
+    if isinstance(kind, sa.LargeBinary):
+        return uuid.uuid4().bytes
     if isinstance(kind, sa.String):
         return uuid.uuid4().hex
     if hasattr(kind, "dim"):
@@ -149,6 +151,9 @@ def _special(table: str, person: uuid.UUID, rows: dict[str, dict[str, Any]]) -> 
             }
         case "attachments":
             return {"storage_key": f"att/{_digest(f'file-{person}')}"}
+        case "kit_requests":
+            # One piece of work at most.
+            return {"turn_request_id": None, "deep_research_run_id": None}
         case "corpus_page_images":
             return {"storage_key": f"page/{_digest(f'page-{person}')}"}
         case "account_exports":

@@ -23,8 +23,8 @@ Three things are redacted:
    content verbatim. A call site that needs a size logs an explicit non-sensitive field
    such as `content_chars`; it never logs the text.
 3. **Credential-shaped text anywhere in a message or an exception string** -- bearer
-   tokens, JWTs, Stripe keys, and credentials embedded in connection-string userinfo.
-   Plus every live configured secret value (§21.1's "any error names the failing entry
+   tokens, JWTs, Eulen Kit keys, Stripe keys, and credentials embedded in connection-string
+   userinfo. Plus every live configured secret value (§21.1's "any error names the failing entry
    point and never the key"), so a provider that echoes a key back inside an error
    cannot write it to the log. And two things nobody chose to log: the row a Postgres error
    quotes when it refuses one, and what an address carries in its query, which is the words a
@@ -102,16 +102,20 @@ Neither is a credential in any sense; a person's name is not a secret the way a 
 
 _SEGMENT_SPLIT: Final = re.compile(r"[^a-z0-9]+")
 
-NON_CREDENTIAL_FIELDS: Final[frozenset[str]] = frozenset({"session_id", "token_count"})
+NON_CREDENTIAL_FIELDS: Final[frozenset[str]] = frozenset(
+    {"council_session_id", "kit_key_id", "session_id", "token_count"}
+)
 """Whole field names that prefix-match a marker but do not denote a credential.
 
 Matched against the **entire name**, not a segment: `session` and `token` stay in
 `CREDENTIAL_FIELD_MARKERS`, so `stripe_checkout_session_id` and `access_token` are still
-redacted, and only these two names are exempt.
+redacted, and only these names are exempt.
 
-Both are §25.4 archive columns whose redaction made the archive say less than it must.
-`council_takes.session_id` is the council session an answer belongs to — a UUID naming the
-account's own artifact, and the join an investigation into a council run needs.
+Each is a §25.4 archive column whose redaction made the archive say less than it must.
+`council_takes.session_id`, and `kit_requests.council_session_id`, is the council session an answer
+belongs to — a UUID naming the account's own artifact, and the join an investigation into a council
+run needs. `kit_key_id` is the row of the Eulen Kit key a conversation, a request or a file came
+with, and not the key: what would use one is `kit_keys.secret_hash`, which stays redacted.
 `corpus_chunks.token_count` is a length, the counterpart of `content_chars`, and the same
 singular/plural distinction `NON_CREDENTIAL_SEGMENTS` draws for `usage_input_tokens`.
 """
@@ -148,6 +152,8 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # `whsec_` body is standard base64 and so carries `+`, `/` and `=` (§32.115). Stopping at
     # the first `+` would have left the rest of that secret in the line.
     (re.compile(r"\b(?:sk|rk|whsec)_[A-Za-z0-9_+/=]{8,}"), REDACTED),
+    # An Eulen Kit key (`accounts.kit_keys`), whole or cut short.
+    (re.compile(r"\beulen_kit_[A-Za-z0-9_-]{8,}"), REDACTED),
     # The values in an address's query, whoever wrote the line: the access log, an HTTP library that
     # logs each request it sends, an error quoting the address it failed at. They are a search, a
     # signature, a one-time code. The names stay, because "the API key was refused" and "the

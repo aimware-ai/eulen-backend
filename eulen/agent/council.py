@@ -125,7 +125,7 @@ from eulen.agent.council_trail import CouncilTrailKind
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
-from eulen.chat import script_guard
+from eulen.chat import kit_threads, script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -359,6 +359,7 @@ async def start(
     now: datetime | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
+    prepared: agent_context.Prepared | None = None,
 ) -> CouncilSession:
     """Admit and open one Council session in a thread (§13.2, §18.5).
 
@@ -378,6 +379,9 @@ async def start(
     exactly what was counted. The caller
     has already proved the student may post in that thread (`chat.service.postable`), because the
     answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
+
+    `prepared` is what a caller of the Eulen Kit sent for this one answer (§16.7), with who its key
+    may say is asking: taken as it is in place of the thread's own.
 
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
     existing session is returned before anything is admitted, so a double-click convenes one
@@ -399,17 +403,12 @@ async def start(
         if existing is not None:
             return existing
     moment = now if now is not None else datetime.now(UTC)
-    dial = client.levels.resolve(user.council_reasoning_default)
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
-    context = await agent_context.conversation(
-        session, thread_id, user=user, limit=credit_service.settings.agent_context_max_messages
-    )
-
-    admission = await credit_service.reserve(
-        subscription,
-        action=Action.COUNCIL_DELIBERATION,
-        now=moment,
-        room=reviews_bound(
+    if prepared is None:
+        dial = client.levels.resolve(user.council_reasoning_default)
+        context = await agent_context.conversation(
+            session, thread_id, user=user, limit=credit_service.settings.agent_context_max_messages
+        )
+        room = reviews_bound(
             credit_service,
             client,
             language=user.preferred_language,
@@ -418,7 +417,16 @@ async def start(
             at=moment,
             context=context,
             skills=skills,
-        ),
+        )
+    else:
+        dial, context, room = prepared.dial, prepared.context, prepared.room
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
+
+    admission = await credit_service.reserve(
+        subscription,
+        action=Action.COUNCIL_DELIBERATION,
+        now=moment,
+        room=room,
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -578,6 +586,9 @@ class _Claimed:
     token: uuid.UUID
     user_id: uuid.UUID
     thread_id: uuid.UUID
+    in_app: bool
+    """False for a session the Eulen Kit asked for, which the app says nothing of (§16.7)."""
+
     question: str
     context: tuple[WireMessage, ...]
     language: Language
@@ -611,12 +622,20 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             return Outcome("terminal")
         subscription = await resolve_subscription(session, row.user_id)
         reservation = await reservation_for(session, row.reservation_id)
+        asker = await session.get(Thread, row.thread_id) if row.thread_id is not None else None
+        refused = (
+            await kit_threads.refused(
+                session, asker, subscription, started=row.status is CouncilStatus.RUNNING
+            )
+            if asker is not None
+            else None
+        )
         if reservation is None:
             row.status = CouncilStatus.FAILED
             row.finished_at = now
             runs.surrender(row)
             ended = ("failed", row.thread_id, row.user_id)
-        elif row.cancel_requested_at is not None or user.is_shut_out:
+        elif row.cancel_requested_at is not None or user.is_shut_out or refused is not None:
             await _close_cancelled(c.credits, session, row, subscription, at=now)
             ended = ("cancelled", row.thread_id, row.user_id)
         else:
@@ -625,14 +644,16 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             lost = _lost(row, now)
             await absorb_lines(session, reservation.id, *lost)
             asked_in = row.thread_id or await _own_thread(session, row)
+            thread = await session.get_one(Thread, asked_in)
             return _Claimed(
                 session_id=row.id,
                 token=token,
                 user_id=row.user_id,
                 thread_id=asked_in,
+                in_app=thread.kit_key_id is None,
                 question=row.question,
                 context=tuple(message_from_json(item) for item in row.context or ()),
-                language=user.preferred_language,
+                language=kit_threads.reader_of(thread, user, row.question).preferred_language,
                 effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
@@ -1070,15 +1091,16 @@ class _Execution:
                     at=now,
                 )
                 message_id, delivered_in = message.id, message.thread_id
-                notice = await self.c.notifier.record_for(
-                    session,
-                    self.claimed.user_id,
-                    category=NotificationCategory.COUNCIL_READY,
-                    payload={
-                        "council_session_id": str(self.claimed.session_id),
-                        "message_id": str(message.id),
-                    },
-                )
+                if self.claimed.in_app:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.COUNCIL_READY,
+                        payload={
+                            "council_session_id": str(self.claimed.session_id),
+                            "message_id": str(message.id),
+                        },
+                    )
         status = "completed" if message_id is not None else "cancelled"
         if message_id is not None:
             await trail.stream_delivered(

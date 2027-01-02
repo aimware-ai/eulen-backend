@@ -40,6 +40,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    LargeBinary,
     Numeric,
     PrimaryKeyConstraint,
     SmallInteger,
@@ -900,3 +901,32 @@ class PictureModeration(Base, UserScopedMixin):
 
     evidence: Mapped[str] = mapped_column(Text(), nullable=False)
     """What the operator relied on: the report, ticket or decision the act answers."""
+
+
+class KitKey(Base, UserScopedMixin):
+    """One key of the Eulen Kit (§5.9, `accounts.kit_keys`).
+
+    Never deleted while its account stands: a revoked key keeps its name on the usage it caused."""
+
+    __tablename__ = "kit_keys"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_kit_keys_user_id_users"),
+        UniqueConstraint("secret_hash", name="uq_kit_keys_secret_hash"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    name: Mapped[str] = mapped_column(nullable=False)
+    """What its owner calls it."""
+
+    secret_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    last_four: Mapped[str] = mapped_column(nullable=False)
+
+    knows_me: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    """Whether its answers may draw on the owner's Library, memory and profile."""
+
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_used_at: Mapped[datetime | None] = mapped_column(default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)

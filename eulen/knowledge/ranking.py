@@ -69,6 +69,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import text as text_tools
+from eulen.knowledge.corpus import not_from_kit
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
@@ -313,8 +314,8 @@ def eligible(
         owned,
     )
     if document_ids is not None:
-        narrowed = narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
-    return narrowed
+        return narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
+    return narrowed if user_id is None else narrowed.where(not_from_kit(user_id))
 
 
 async def lexical_arm(
@@ -848,8 +849,8 @@ def page_eligible(
         CorpusPageEmbedding.role == role,
     )
     if document_ids is not None:
-        narrowed = narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
-    return narrowed
+        return narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
+    return narrowed if user_id is None else narrowed.where(not_from_kit(user_id))
 
 
 async def page_vector_arm(

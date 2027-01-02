@@ -329,7 +329,7 @@ async def _recent_threads(session: AsyncSession, user_id: uuid.UUID) -> tuple[Th
                 and_(Thread.shared_thread_id.in_(groups), Thread.id.in_(written)),
             )
         )
-        .where(Thread.archived_at.is_(None))
+        .where(Thread.archived_at.is_(None), chat_service.in_app())
         .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
         .limit(RECENT_THREADS)
     )

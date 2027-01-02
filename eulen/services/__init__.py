@@ -1,7 +1,7 @@
 """The platform-services tier: the code two or more blocks need and no block owns
 (`EULEN_MODULAR_MONOLITH.md` §3.4, D1).
 
-§1's eleven functional areas are the product's domains; a service several of them need equally
+§1's twelve functional areas are the product's domains; a service several of them need equally
 belongs to none of them. Left in the block that happened to hold it, every other block imports
 *upward* into that block — §17.4's notification deliverer and §16.4.1's diagram renderer each
 carry a dozen such edges (B4, B5). Given a package of its own beneath every block, each of them

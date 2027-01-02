@@ -48,6 +48,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    table,
     update,
 )
 from sqlalchemy import text as sql_text
@@ -806,6 +807,24 @@ async def add_page_embedding(
     return row
 
 
+_ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"), column("kit_key_id"))
+"""`attachments`, by name because `chat` depends on `knowledge`. An attachment's id is its
+document's."""
+
+
+def not_from_kit(user_id: uuid.UUID) -> ColumnElement[bool]:
+    """A document that is no file a program brought with this student's Eulen Kit key (§16.7).
+
+    For every query that finds a student's own documents without being told which, and every one of
+    the app's: whoever holds the key chose that file, so it answers only where that key names it
+    (`attachments.kit_key_id`)."""
+    return CorpusDocument.id.not_in(
+        select(_ATTACHMENTS.c.id).where(
+            _ATTACHMENTS.c.owner_user_id == user_id, _ATTACHMENTS.c.kit_key_id.is_not(None)
+        )
+    )
+
+
 async def coverage(
     session: AsyncSession,
     *,
@@ -838,7 +857,9 @@ async def coverage(
         )
     )
     if owner_user_id is not None:
-        base = base.where(CorpusDocument.owner_user_id == owner_user_id)
+        base = base.where(
+            CorpusDocument.owner_user_id == owner_user_id, not_from_kit(owner_user_id)
+        )
     else:
         base = base.where(CorpusDocument.owner_user_id.is_(None))
 

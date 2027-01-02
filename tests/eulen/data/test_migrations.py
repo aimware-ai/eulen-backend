@@ -66,6 +66,8 @@ from tests.conftest import (
 
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
+_ATTACHMENTS = cast("Table", Attachment.__table__)
+"""The same for `attachments`, which gained `kit_key_id` (0121) after those staged here."""
 _LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
 """The same for `library_items`, which gained courses (0089, 0095) after those staged here."""
 _REFERENCE_IMPORT_RECORDS = cast("Table", ReferenceImportRecord.__table__)
@@ -523,6 +525,9 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "page_reads",
         # 0103 — §16.5.2: which card sets are shared with which study group.
         "study_group_card_sets",
+        # 0121 — §5.9, §16.7: the keys of a person's own programs, and what each asked for.
+        "kit_keys",
+        "kit_requests",
     }
 
 
@@ -1447,8 +1452,9 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                 (kept_attachment_id, older),
                 (dropped_attachment_id, newer),
             ):
-                session.add(
-                    Attachment(
+                # Core, for the reason given above: `Attachment` describes head's columns.
+                await session.execute(
+                    insert(_ATTACHMENTS).values(
                         id=attachment_id,
                         owner_user_id=user_id,
                         filename="mitosis-notes.md",

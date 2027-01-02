@@ -390,6 +390,16 @@ resets every idle timer between them."""
 KEEP_ALIVE_SECONDS: Final = 15.0
 
 
+async def frames(events: AsyncGenerator[Event | None]) -> AsyncGenerator[str]:
+    """`events` in SSE wire format, a silence (`None`) as a `KEEP_ALIVE`.
+
+    What a follower yields is an event, so a surface with a wire format of its own (the Eulen Kit)
+    follows the same work by the same code; this is the app's."""
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield KEEP_ALIVE if event is None else event.sse()
+
+
 class EventStreamResponse(StreamingResponse):
     """A server-sent event stream, as every streaming route answers.
 
@@ -781,10 +791,18 @@ class StreamHub:
                 continue
             failures = 0
             for key, entries in result or ():
+                # One who joined while this read waited may stand before where it began: what lies
+                # between is theirs to be given first, by the next read.
+                began = position(streams[str(key)])
+                followers = [
+                    follower
+                    for follower in self._followers.get(str(key), ())
+                    if position(follower.cursor) >= began
+                ]
                 for entry_id, fields in entries:
                     read_to = str(entry_id)
                     event = _parse(read_to, fields)
-                    for follower in tuple(self._followers.get(str(key), ())):
+                    for follower in followers:
                         if position(read_to) > position(follower.cursor):
                             follower.cursor = read_to
                             if event is not None:

@@ -65,6 +65,9 @@ MEGABYTE: Final = 1024 * 1024
 DOCUMENT_MAX_BYTES: Final = 25 * MEGABYTE
 """§7.6's per-file cap for documents, images, spreadsheets and slides."""
 
+TITLE_CHARACTERS: Final = 200
+"""The longest title an upload's document is given: the start of its file's name."""
+
 AUDIO_MAX_BYTES: Final = 200 * MEGABYTE
 """§7.6's per-file cap for audio, and the only place the 200 MB figure applies.
 
@@ -606,6 +609,7 @@ __all__ = [
     "AUDIO_MAX_BYTES",
     "BY_MIME",
     "DOCUMENT_MAX_BYTES",
+    "TITLE_CHARACTERS",
     "AcceptedType",
     "IngestionRoute",
     "Mitigation",

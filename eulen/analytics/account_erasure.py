@@ -113,6 +113,8 @@ class Step(NamedTuple):
 
 
 STEPS: Final[tuple[Step, ...]] = (
+    # What the Eulen Kit's keys asked for, first: each row names the work it caused.
+    Step("kit_requests", "user_id = :account"),
     # Conversations. Whoever else wrote in one holds their own copy of it (§16.5.1).
     Step(
         "answer_feedback",
@@ -170,6 +172,8 @@ STEPS: Final[tuple[Step, ...]] = (
     Step("library_items", "user_id = :account"),
     Step("corpus_documents", "owner_user_id = :account"),
     Step("attachments", "owner_user_id = :account"),
+    # After the conversations and the files that name them.
+    Step("kit_keys", "user_id = :account"),
     Step("reference_import_records", "user_id = :account"),
     Step("reference_file_imports", "user_id = :account"),
     Step("reference_manager_connections", "user_id = :account"),

@@ -48,6 +48,8 @@ MANIFEST: Final = BlockManifest(
         }
     ),
     # Imported: the tables the account export reads directly. Handed in: the rows agent,
-    # workspace, billing and retention contribute to it (D6).
-    needs=frozenset({"agent", "billing", "chat", "knowledge", "memory", "retention", "workspace"}),
+    # workspace, billing, retention and kit contribute to it (D6).
+    needs=frozenset(
+        {"agent", "billing", "chat", "kit", "knowledge", "memory", "retention", "workspace"}
+    ),
 )

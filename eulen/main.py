@@ -110,6 +110,8 @@ from eulen.inference.runtime import (
     build_inference_runtime,
     register_inference_dependency,
 )
+from eulen.kit import envelopes as kit_envelopes
+from eulen.kit import openapi as kit_openapi
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -155,7 +157,7 @@ class EulenAPI(FastAPI):
     """FastAPI, with the parts of its API description no route can declare for itself (§26.1)."""
 
     def openapi(self) -> dict[str, Any]:
-        return described(super().openapi())
+        return kit_openapi.described(described(super().openapi()))
 
 
 def _build_lifespan(
@@ -596,6 +598,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # outside all of these, and a browser cannot read an answer CORS never touched.
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(ServerErrorMiddleware)
+    kit_envelopes.install(app)
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(
         SecurityHeadersMiddleware,

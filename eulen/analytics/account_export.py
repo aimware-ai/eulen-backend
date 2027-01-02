@@ -103,6 +103,7 @@ from eulen.accounts.models import (
     AccountAction,
     Consent,
     Exam,
+    KitKey,
     PictureModeration,
     ProfilePicture,
     User,
@@ -197,6 +198,7 @@ OMITTED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     "institution_events": frozenset(
         {"actor", "evidence", "seats", "discount", "stripe_event_id", "stripe_invoice_id"}
     ),
+    "kit_requests": frozenset({"request_seal"}),
 }
 """Columns of a carried table that are someone else's record rather than the subject's, by table.
 
@@ -209,6 +211,9 @@ so part of what the event was). Left out is the operator's own record of the act
 `discount`), and the processor's identifiers, which only a Stripe report carries and no carried
 row is. Omitted rather than redacted: the field is not a
 credential hidden from the reader, it is not part of this record at all.
+
+**`kit_requests`.** `request_seal` tells a resent request from another one and says nothing of
+either (`kit.models.KitRequest`).
 
 A name, never a pattern: a column a later migration adds to one of these tables is carried until
 someone decides otherwise, as `row_of` carries every column by default.
@@ -562,6 +567,12 @@ def extracts(
             .where(AccountAction.user_id == subject_user_id)
             .order_by(AccountAction.at),
         ),
+        # The Eulen Kit keys it made, without what would use one (§5.9): `secret_hash` is redacted.
+        (
+            "kit_keys",
+            select(KitKey).where(KitKey.user_id == subject_user_id).order_by(KitKey.created_at),
+        ),
+        contributed.take("kit_requests"),
         # The exam dates the account saved (§32.130).
         ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
