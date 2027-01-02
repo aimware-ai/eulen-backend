@@ -43,6 +43,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
+from typing import Any
 
 import httpx2
 from fastapi import FastAPI, Request, status
@@ -67,6 +68,7 @@ from eulen.accounts.errors import (
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
+from eulen.accounts.openapi import described
 from eulen.accounts.pictures import register_provider_picture_ingest
 from eulen.accounts.send_email_hook import STATE_ATTRIBUTE as ACCOUNT_EMAIL_STATE_ATTRIBUTE
 from eulen.accounts.send_email_hook import AccountEmailHook
@@ -147,6 +149,13 @@ API_VERSION = "1"
 """The API's version, not the build's. §26.1 versions the surface as `/v1`; a build
 identifier belongs in `SENTRY_RELEASE`, where it can change without implying that the
 contract did."""
+
+
+class EulenAPI(FastAPI):
+    """FastAPI, with the parts of its API description no route can declare for itself (§26.1)."""
+
+    def openapi(self) -> dict[str, Any]:
+        return described(super().openapi())
 
 
 def _build_lifespan(
@@ -537,7 +546,7 @@ async def handle_inference_error(request: Request, exc: Exception) -> JSONRespon
 
 
 async def handle_validation_error(_request: Request, exc: Exception) -> JSONResponse:
-    """FastAPI's own `422`, without the values it refused.
+    """FastAPI's own `422`, without the values it refused (`accounts.openapi` describes it).
 
     A refused value is whatever the client sent: as large as the body, or something a response
     cannot carry back at all, such as `NaN` or half of an emoji, which made the refusal a `500`.
@@ -568,7 +577,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # image cannot run, or a block that needs one configuration left out, stops the process here
     # rather than on its first request (§5.3).
     blocks = require_available(MANIFESTS, resolved)
-    app = FastAPI(
+    app = EulenAPI(
         title=API_TITLE,
         version=API_VERSION,
         docs_url="/docs" if documented else None,

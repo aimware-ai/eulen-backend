@@ -61,7 +61,12 @@ from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
-from eulen.chat.attachment_references import ReferenceFormat, attachment_references
+from eulen.chat.attachment_references import (
+    REFERENCES_ANSWER,
+    ReferenceFormat,
+    ReferenceList,
+    attachment_references,
+)
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.runtime import runtime_of
 from eulen.data.locks import lock_content_address
@@ -397,13 +402,14 @@ async def read_attachment(
     "/attachments/{attachment_id}/references",
     summary="A scholarly PDF's reference list",
     response_model=None,
+    responses=REFERENCES_ANSWER,
 )
 async def read_attachment_references(
     request: Request,
     principal: PrincipalDep,
     attachment_id: uuid.UUID,
     format: Annotated[ReferenceFormat, Query()] = ReferenceFormat.JSON,  # noqa: A002
-) -> Response | BaseModel:
+) -> Response | ReferenceList:
     """The bibliography Grobid read out of an uploaded paper, as JSON, BibTeX or RIS (§16.4).
 
     `not_found` — the same code an absent or another student's attachment gets — where there is

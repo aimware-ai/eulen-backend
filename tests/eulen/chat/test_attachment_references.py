@@ -17,10 +17,11 @@ import pytest
 from eulen.chat.attachment_references import (
     AttachmentReferences,
     ReferenceFormat,
+    ReferenceList,
     attachment_references,
     register_attachment_references,
 )
-from eulen.workspace.reference_export import ReferenceList, StoredReferences
+from eulen.workspace.reference_export import StoredReferences
 
 
 @pytest.fixture(autouse=True)

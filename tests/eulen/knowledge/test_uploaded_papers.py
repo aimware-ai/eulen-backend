@@ -62,8 +62,13 @@ def test_a_doi_that_has_brackets_keeps_them() -> None:
     ],
 )
 def test_no_page_takes_long_to_read(hostile: str) -> None:
-    """A kilobyte of PDF unpacks to megabytes of text. The quickest of three, on any machine."""
-    assert min(repeat(lambda: stated_dois([hostile, hostile]), number=1, repeat=3)) < 1
+    """A kilobyte of PDF unpacks to megabytes of text.
+
+    The bound is for work that grows out of proportion to the page, not for speed: the slowest of
+    these takes half a second, and up to 1.5 on a CI machine that measures coverage. Without the
+    limit on a DOI's length or on the page, one of them takes 7 seconds or more.
+    """
+    assert min(repeat(lambda: stated_dois([hostile, hostile]), number=1, repeat=3)) < 5
 
 
 def test_no_text_a_page_can_hold_stops_it_or_cannot_be_stored() -> None:
