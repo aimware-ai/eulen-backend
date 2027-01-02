@@ -21,9 +21,10 @@ Three departures from Alembic's stock template, each deliberate:
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Final
 
 from alembic import context
+from alembic.runtime.environment import NameFilterParentNames, NameFilterType
 from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -258,6 +259,27 @@ their side effect keeps that list something a reader and a linter both see, and
 phase's tables cannot be forgotten quietly.
 """
 
+AWAITING_MODEL: Final = frozenset(
+    {
+        ("table", None, "kit_keys"),
+        ("table", None, "kit_requests"),
+        ("column", "threads", "kit_key_id"),
+        ("column", "threads", "kit_knows_me"),
+        ("index", "threads", "ix_threads_kit_key_id"),
+        ("foreign_key_constraint", "threads", "fk_threads_kit_key_id_kit_keys"),
+        ("column", "turn_requests", "instructions"),
+        ("column", "turn_requests", "reasoning_level"),
+        ("column", "attachments", "kit_key_id"),
+        ("index", "attachments", "uq_attachments_kit_key_id_sha256"),
+        ("foreign_key_constraint", "attachments", "fk_attachments_kit_key_id_kit_keys"),
+    }
+)
+"""What the database has and no model maps yet, by kind, table and name, for the one release §30.4
+puts between the migration that adds it and the code that maps it (0121, §16.7).
+
+The comparison below would otherwise report each as something to drop. The set goes in the release
+whose code maps them."""
+
 config = context.config
 
 target_metadata = Base.metadata
@@ -284,9 +306,17 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_name=_is_compared,
     )
     with context.begin_transaction():
         context.run_migrations()
+
+
+def _is_compared(
+    name: str | None, type_: NameFilterType, parent_names: NameFilterParentNames
+) -> bool:
+    """Whether a name found in the database takes part in the comparison with the models."""
+    return (type_, parent_names.get("table_name"), name) not in AWAITING_MODEL
 
 
 def _run(connection: Connection) -> None:
@@ -294,6 +324,7 @@ def _run(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
+        include_name=_is_compared,
     )
     with context.begin_transaction():
         context.run_migrations()
