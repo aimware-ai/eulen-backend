@@ -299,12 +299,16 @@ def _names_the_script(text: str) -> bool:
 
     The pattern tries every position, which over a conversation of a million characters holds the
     event loop for a tenth of a second, in a thread too: a pattern keeps the interpreter to itself.
-    So it is only asked about the places that hold a stem, which plain search finds at once."""
+    So it is only asked about the places that hold a stem, which plain search finds at once. To the
+    pattern a place ends the text, so a name found at the very end of one may be the start of a
+    longer word, and is asked about again in the whole text, from where it begins."""
     text = text.lower()
     for stem in _STEMS:
         at = text.find(stem)
         while at != -1:
-            if _NAMES_THE_SCRIPT.search(text, max(0, at - _BEFORE_A_STEM), at + _AFTER_A_STEM):
+            end = at + _AFTER_A_STEM
+            found = _NAMES_THE_SCRIPT.search(text, max(0, at - _BEFORE_A_STEM), end)
+            if found and (found.end() < end or _NAMES_THE_SCRIPT.match(text, found.start())):
                 return True
             at = text.find(stem, at + _APART)
     return False

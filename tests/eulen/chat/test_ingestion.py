@@ -378,6 +378,31 @@ async def test_the_document_is_titled_by_the_students_own_filename(
     assert stored.title == "week-3-genetics.pdf"
 
 
+async def test_the_document_takes_the_name_its_file_was_given_while_it_was_read(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """A program that sends the same bytes again names its file anew (§16.7), at any moment."""
+    notes = b"One cell becomes two, and then each half grows again."
+    identifier, key = await _attachment(
+        database, student, notes, mime="text/plain", filename="first.txt"
+    )
+
+    class Renaming(FakeStorage):
+        async def get(self, key: str) -> bytes:
+            async with database.session() as session:
+                row = await session.get_one(Attachment, identifier)
+                assert row.ingest_status is IngestStatus.PROCESSING
+                row.filename = f"{'n' * 240}.txt"
+            return await super().get(key)
+
+    pipeline = Pipeline(parsers={IngestionRoute.TEXT: TextParser()})
+    ingestor = _ingestor(database, Renaming({key: notes}), metering, pipeline=pipeline)
+    assert (await ingestor.run(identifier)).status is IngestStatus.READY
+
+    async with database.session() as session:
+        assert (await session.get_one(CorpusDocument, identifier)).title == "n" * 200
+
+
 async def test_an_unpaginated_upload_carries_no_page_or_rectangle(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:

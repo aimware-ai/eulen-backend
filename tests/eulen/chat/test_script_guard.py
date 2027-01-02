@@ -11,6 +11,8 @@ from __future__ import annotations
 import random
 import time
 
+import pytest
+
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.reasoning import ReasoningLevels
 from eulen.chat import script_guard
@@ -232,6 +234,25 @@ def test_looking_only_where_a_name_can_be_finds_what_the_whole_pattern_finds() -
         assert script_guard._names_the_script(text) is whole, text
         found += whole
     assert 500 < found < 3500
+
+
+@pytest.mark.parametrize(
+    ("stem", "name", "longer"),
+    [
+        ("manganese", "mandarin", "mandarins"),
+        ("manganese", "Chinese", "Chineseness"),
+        ("المتخصصين", "يابانيتهم", "يابانيتهما"),
+        ("المتخصصين", "الصينية", "الصينيةـي"),
+    ],
+)
+def test_a_longer_word_is_no_name_wherever_the_look_at_a_stem_ends(
+    stem: str, name: str, longer: str
+) -> None:
+    for apart in range(100):
+        before = f"{stem} {'-' * apart} "
+        assert not script_guard._names_the_script(f"{before}{longer} next"), apart
+        assert script_guard._names_the_script(f"{before}{name} next"), apart
+        assert script_guard._names_the_script(f"{before}{name}"), apart
 
 
 def test_a_very_long_conversation_is_looked_through_quickly() -> None:

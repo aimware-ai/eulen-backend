@@ -314,6 +314,55 @@ class TestAResend:
         assert [row.status for row in await _rows(kit)] == ["cancelled", "cancelled"]
         assert await admitted(kit) == await charged(kit) == []
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("waits", ["before it answers", "on an open connection"])
+    @pytest.mark.parametrize("how", ["revoked", "forgotten"])
+    async def test_waiting_when_the_owner_ends_the_first_is_not_asked_afresh(
+        self,
+        kit_for: KitFor,
+        api: httpx2.AsyncClient,
+        monkeypatch: pytest.MonkeyPatch,
+        how: str,
+        waits: str,
+        stream: bool,
+    ) -> None:
+        """The first looks at the key four times while the resend, which looked before its owner
+        ended it, waits once. So it finds the first ended before it looks again."""
+        kit = await kit_for(knows_me=True)
+        opened = waits == "on an open connection"
+        monkeypatch.setattr(runners, "_BEGUN_WITHIN", 0.2 if opened else 10.0)
+        monkeypatch.setattr(runners, "KEEP_ALIVE_SECONDS", 0.25)
+        waiting = asyncio.Event()
+        real = runners._once_begun
+
+        async def once_begun(*args: Any, seconds: float, every: float) -> Any:
+            if opened is (every == 1.0):
+                waiting.set()
+            return await real(*args, seconds=seconds, every=every)
+
+        monkeypatch.setattr(runners, "_once_begun", once_begun)
+        script_draft(kit, "Cells", "They divide.")
+        there, _ = held_at(kit, Purpose.AGENT_TASK)
+        body = asking("eulen-writer", stream=stream)
+        first = asyncio.create_task(kit.http.post(CHAT, headers=kit.headers | ONCE, json=body))
+        await within(there.wait())
+        resent = asyncio.create_task(kit.http.post(CHAT, headers=kit.headers | ONCE, json=body))
+        await within(waiting.wait())
+        place = f"/v1/kit/keys/{kit.key_id}"
+        if how == "revoked":
+            done = await api.delete(place, headers=bearer(TOKEN))
+        else:
+            done = await api.patch(place, headers=bearer(TOKEN), json={"knows_me": False})
+        assert done.status_code == 200, done.text
+
+        code = '"kit_key_invalid"' if how == "revoked" else '"unavailable"'
+        for answer in [await within(first), await within(resent)]:
+            assert code in answer.text, answer.text
+            assert "They divide." not in answer.text
+        assert len(kit.model.bodies(Purpose.AGENT_TASK.value)) == 1
+        assert len(await _rows(kit)) == 1
+        assert await admitted(kit) == await charged(kit) == []
+
     async def test_that_waited_long_enough_is_told_when_to_come_back(
         self, kit: Kit, monkeypatch: pytest.MonkeyPatch
     ) -> None:

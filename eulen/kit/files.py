@@ -51,7 +51,7 @@ from eulen.kit import asks
 from eulen.kit.asks import File, Inline, Upload, file_id
 from eulen.kit.envelopes import RefusedError
 from eulen.knowledge import lifecycle
-from eulen.knowledge.ingestion.registry import DOCUMENT_MAX_BYTES
+from eulen.knowledge.ingestion.registry import DOCUMENT_MAX_BYTES, TITLE_CHARACTERS
 from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import CorpusDocument
 
@@ -298,13 +298,18 @@ async def store(
     )
     async with runtime.database.session() as session:
         if renames and opened.filename != wanted.filename:
-            for holder, name in (
-                (Attachment, Attachment.filename),
-                (CorpusDocument, CorpusDocument.title),
-            ):
-                await session.execute(
-                    update(holder).where(holder.id == opened.id).values({name: wanted.filename})
-                )
+            # The file before its document: whatever is writing the document holds the file's row
+            # (`AttachmentStore.standing`), and has written it once this has that row.
+            await session.execute(
+                update(Attachment)
+                .where(Attachment.id == opened.id)
+                .values(filename=wanted.filename)
+            )
+            await session.execute(
+                update(CorpusDocument)
+                .where(CorpusDocument.id == opened.id)
+                .values(title=wanted.filename[:TITLE_CHARACTERS])
+            )
         key = await session.get_one(KitKey, kit.key.id)
     if key.revoked_at is not None:
         # Ended while this arrived, and its files given up (`free`) before this one's row was

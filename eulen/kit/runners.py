@@ -266,6 +266,7 @@ async def begin(
         work = await _again(request, kit, row, ask, measured.language, idempotency_key)
         if work is not None:
             return work
+        await _require_allowed(request, kit)
     raise _in_use()
 
 
@@ -599,6 +600,14 @@ async def _barred(database: Database, key: KitKey) -> ApiError | None:
     if now.revoked_at is not None:
         return errors.kit_key_invalid()
     return errors.provider_unavailable() if key.knows_me and not now.knows_me else None
+
+
+async def _require_allowed(request: Request, kit: KitPrincipal) -> None:
+    """Refuse a resend whose first request came to nothing while it was waited for, where the owner
+    has since ended the key or told it to forget them: that may be why it came to nothing."""
+    barred = await _barred(chat_runtime.runtime_of(request).database, kit.key)
+    if barred is not None:
+        raise barred
 
 
 async def _ended_by_owner(database: Database, key: KitKey) -> Fault | None:
@@ -1315,6 +1324,7 @@ async def _awaited(
         yield Quiet()
 
     async def asked_again() -> Work:
+        await _require_allowed(request, kit)
         work.instead = await begin(request, kit, ask, idempotency_key=idempotency_key)
         return work.instead
 

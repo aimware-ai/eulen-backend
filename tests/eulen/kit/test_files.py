@@ -22,12 +22,14 @@ from sqlalchemy import select
 from eulen.accounts.storage import stored_bytes
 from eulen.chat import attachment_router, kit_threads
 from eulen.chat.attachments import Attachment, MessageAttachment
+from eulen.chat.ingestion import AttachmentStore
 from eulen.chat.models import Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.kit import asks, files
 from eulen.kit.envelopes import RefusedError
-from eulen.knowledge.models import CorpusDocument
-from tests.conftest import bearer
+from eulen.knowledge import corpus
+from eulen.knowledge.models import CorpusDocument, DocumentKind
+from tests.conftest import bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import InlineQueue
 from tests.eulen.kit.conftest import TOKEN, Kit, admitted
 from tests.eulen.kit.test_answers import LONG, script_council, script_draft
@@ -140,6 +142,38 @@ class TestWhose:
         assert (await kit.openai.files.retrieve(first.id)).filename == "ثانٍ.txt"
         async with kit.runtime.database.session() as session:
             assert await session.scalar(select(CorpusDocument.title)) == "ثانٍ.txt"
+
+    async def test_a_new_name_waits_for_the_document_being_written_and_then_names_it(
+        self, kit: Kit
+    ) -> None:
+        kit.worker.hold()
+        first = await upload(kit, "first.txt")
+        identifier = uuid.UUID(hex=first.id.removeprefix(asks.FILE_PREFIX))
+        database = kit.runtime.database
+        async with database.session() as session:
+            standing = await AttachmentStore(database).standing(session, identifier)
+            assert standing is not None and standing.title == "first.txt"
+            renaming = asyncio.create_task(upload(kit, "second.txt"))
+            await until_waiting_on_a_lock(database)
+            await corpus.add_document(
+                session,
+                kind=DocumentKind.USER_UPLOAD,
+                title=standing.title,
+                language="en",
+                licence_cleared_at=None,
+                owner_user_id=kit.user_id,
+                document_id=identifier,
+            )
+        assert (await renaming).filename == "second.txt"
+        async with database.session() as session:
+            assert await session.scalar(select(CorpusDocument.title)) == "second.txt"
+
+    async def test_a_long_new_name_is_cut_in_the_title_as_a_first_one_is(self, kit: Kit) -> None:
+        name = f"{'n' * 240}.txt"
+        await upload(kit, "first.txt")
+        assert (await upload(kit, name)).filename == name
+        async with kit.runtime.database.session() as session:
+            assert await session.scalar(select(CorpusDocument.title)) == "n" * 200
 
 
 class TestTheList:

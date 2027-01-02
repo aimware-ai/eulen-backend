@@ -115,9 +115,11 @@ class AttachmentStore:
 
     async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing | None:
         """An attachment is never removed, since the messages that carry it keep it (§7.4). It goes
-        only with its account (`analytics.account_erasure`), whose delete waits for this lock."""
+        only with its account (`analytics.account_erasure`), whose delete waits for this lock. So
+        does a new name for its file (`kit.files.store`), which a document written first then
+        takes, and one written after is given here."""
         attachment = await session.get(Attachment, subject_id, with_for_update={"key_share": True})
-        return None if attachment is None else Standing()
+        return None if attachment is None else Standing(title=attachment.filename)
 
     async def mark_ready(
         self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
