@@ -4,7 +4,7 @@ Revision ID: 0121
 Revises: 0120
 Created: 2027-01-02
 
-**Two new tables and six columns** (§16.7). `kit_keys` holds a key's hash and last four
+**Two new tables and five columns** (§16.7). `kit_keys` holds a key's hash and last four
 characters, never the key. `kit_requests` holds what each request was and how it ended, never its
 content. `threads.kit_key_id` is what keeps a conversation another program held out of the app, and
 `threads.kit_knows_me` is whether it may draw on its owner. `turn_requests.instructions` and
